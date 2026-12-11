@@ -272,7 +272,91 @@ do
   local WHITE, BLACK = "w", "b"
   local names = {w="White", b="Black"}
   local signs = {w=1,b=-1}
+  local mode_choices = {"Play", "Training"}
+  local difficulty_choices = {"Easy", "Normal", "Hard"}
   local side_choices = {"White", "Black", "Random"}
+  local lessons = {
+    {
+      id = "pawn", title = "Pawn: push",
+      fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+      goal = "Pawns go one square forward, or two on their first move. Push to e4.",
+      hint = "From its starting square a pawn may move two empty squares: e2 to e4.",
+      success = "Your pawn advanced two squares on its first move.",
+      from = "e2", to = "e4", cursor = "e2",
+    },
+    {
+      id = "capture", title = "Pawn: capture",
+      fen = "7k/8/8/5p2/4P3/8/8/K7 w - - 0 1",
+      goal = "A pawn captures one square diagonally forward. Take the black pawn on f5.",
+      hint = "Move e4 to f5. Capturing a piece replaces it with your pawn.",
+      success = "Your pawn captured diagonally.",
+      from = "e4", to = "f5", cursor = "e4",
+    },
+    {
+      id = "knight", title = "Knight: jump",
+      fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+      goal = "A knight jumps in an L shape. Hop over your own pawns and land on f3.",
+      hint = "Jump from g1 to f3: two ranks up and one file left.",
+      success = "The knight jumped over its own pawns.",
+      from = "g1", to = "f3", cursor = "g1",
+    },
+    {
+      id = "bishop", title = "Bishop: diagonal",
+      fen = "k7/p7/8/8/8/8/8/2B1K3 w - - 0 1",
+      goal = "A bishop slides diagonally. Follow the open diagonal to h6.",
+      hint = "A bishop stays on its starting square color. Try c1 to h6.",
+      success = "Your bishop crossed five squares diagonally.",
+      from = "c1", to = "h6", cursor = "c1",
+    },
+    {
+      id = "rook", title = "Rook: rank or file",
+      fen = "7k/8/8/8/8/8/8/K2R4 w - - 0 1",
+      goal = "A rook slides along a rank or file. Take the open d-file up to d7.",
+      hint = "Go straight up without changing files: d1 to d7.",
+      success = "The rook crossed six squares in a straight line.",
+      from = "d1", to = "d7", cursor = "d1",
+    },
+    {
+      id = "queen", title = "Queen: straight or diagonal",
+      fen = "k7/8/8/8/8/8/8/3QK3 w - - 0 1",
+      goal = "A queen slides straight or diagonally. Use the diagonal to reach h5.",
+      hint = "The queen can move like a rook or bishop. Try d1 to h5.",
+      success = "The queen moved like a bishop along the diagonal.",
+      from = "d1", to = "h5", cursor = "d1",
+    },
+    {
+      id = "king", title = "King: one safe square",
+      fen = "7k/p7/8/8/8/8/8/4K3 w - - 0 1",
+      goal = "A king steps one safe square in any direction. Move your king to f2.",
+      hint = "From e1, step one file right and one rank up to f2.",
+      success = "The king moved one square on a diagonal.",
+      from = "e1", to = "f2", cursor = "e1",
+    },
+    {
+      id = "check", title = "Check: block the attack",
+      fen = "4r2k/8/8/8/8/8/8/2B1K3 w - - 0 1",
+      goal = "Check means your king is attacked. Block the rook with your bishop.",
+      hint = "Put the c1 bishop on e3, between the rook and your king.",
+      success = "The bishop blocks the attack on your king.",
+      from = "c1", to = "e3", cursor = "c1",
+    },
+    {
+      id = "mate", title = "Checkmate in one",
+      fen = "7k/5Q2/6K1/8/8/8/8/8 w - - 0 1",
+      goal = "Mate is check with no legal escape. Deliver it with your queen.",
+      hint = "Move f7 to g7. Your king protects the queen on g7.",
+      success = "Checkmate! The black king has no legal reply.",
+      from = "f7", to = "g7", mate = true, cursor = "f7",
+    },
+    {
+      id = "castle", title = "Castle kingside",
+      fen = "4k3/8/8/8/8/8/8/4K2R w K - 0 1",
+      goal = "Castling moves king and rook together. Castle to the kingside.",
+      hint = "Move the king two squares, e1 to g1. The rook moves with it.",
+      success = "Your king is on g1 and your rook is on f1.",
+      from = "e1", to = "g1", cursor = "e1",
+    },
+  }
   local promotion_choices = {"Queen", "Rook", "Bishop", "Knight"}
   local promotion_codes = {"q","r","b","n"}
   local files, file_tiles = "abcdefgh", "ACDEFGHI"
@@ -338,8 +422,51 @@ do
     return score
   end
 
-  local side_index, human, phase, pos, cursor, selected, promotion
+  local mode_index, difficulty, side_index, lesson_index, lesson_hint
+  local human, phase, pos, cursor, selected, promotion
   local legal, checked, history, repetitions, last, human_last, cpu_last, note, conclusion, ai
+
+  local function square(name)
+    return (name:byte(2)-49)*16 + name:byte(1)-97
+  end
+
+  local function preview_lesson()
+    local lesson = lessons[lesson_index]
+    pos = assert(Chess.from_fen(lesson.fen))
+    cursor, selected, promotion = square(lesson.cursor or lesson.from), nil, nil
+    last, note, lesson_hint = nil, nil, false
+    checked = Chess.in_check(pos,pos.turn)
+    legal = {}
+  end
+
+  local function start_lesson()
+    preview_lesson()
+    phase = "lesson"
+    legal = Chess.legal(pos)
+  end
+
+  local function choose_lesson()
+    phase = "lesson_picker"
+    preview_lesson()
+  end
+
+  local function lesson_attempt(move)
+    local lesson = lessons[lesson_index]
+    if move.from ~= square(lesson.from) or (not lesson.mate and move.to ~= square(lesson.to))
+        or move.promotion ~= lesson.promotion then
+      note, promotion = "Try again. Aim for the lesson's goal.", nil
+      return
+    end
+    local undo = Chess.push(pos,move)
+    local in_check = Chess.in_check(pos,pos.turn)
+    if lesson.mate and (not in_check or #Chess.legal(pos) ~= 0) then
+      Chess.pop(pos,undo)
+      note = "Try again. Black still has a way out."
+      return
+    end
+    last, selected, promotion, legal, checked = move, nil, nil, {}, in_check
+    phase, note, lesson_hint = "lesson_done", nil, false
+  end
 
   local function claim_reason(count, halfmoves)
     if count >= 3 then return "threefold repetition" end
@@ -370,7 +497,8 @@ do
   end
 
   local function init()
-    side_index, human, phase = 1, nil, "setup"
+    mode_index, difficulty, side_index, lesson_index, lesson_hint = 1, 2, 1, 1, false
+    human, phase = nil, "mode"
     pos, cursor, selected, promotion = Chess.initial(), 20, nil, nil
     legal, checked, history, repetitions = {}, false, {}, 0
     last, human_last, cpu_last, note, conclusion, ai = nil, nil, nil, nil, nil, nil
@@ -383,12 +511,16 @@ do
   end
 
   local function commit(move)
+    if phase == "lesson" then lesson_attempt(move); return end
     local human_move = pos.turn == human
     if human_move then human_last = notation(move) else cpu_last = notation(move) end
     Chess.push(pos, move)
     last, selected, promotion, ai, note = move, nil, nil, nil, nil
     refresh()
   end
+
+  local MATE = 100000
+  local ROOT_LIMIT, HARD_ROOTS, HARD_REPLIES = 48, 6, 5
 
   local function setup_search()
     local base, sign = computer_base(pos), signs[pos.turn]
@@ -401,47 +533,151 @@ do
       if a.order == b.order then return a.serial < b.serial end
       return a.order > b.order
     end)
-    ai = {candidates=candidates, sign=sign, index=1, limit=math.min(#candidates,48),
-          best=candidates[1].move, score=-math.huge}
+    ai = {stage="root", candidates=candidates, sign=sign, index=1,
+          limit=math.min(#candidates,ROOT_LIMIT), best=candidates[1].move, score=-math.huge}
+    if difficulty == 1 then
+      -- Easy looks at its own move only. Pick among plausible moves rather
+      -- than immediately punishing every tactical error.
+      local last_plausible = 1
+      while last_plausible < math.min(8,#candidates)
+          and candidates[last_plausible+1].order >= candidates[1].order - 75 do
+        last_plausible = last_plausible + 1
+      end
+      local chosen = candidates[math.random(last_plausible)]
+      ai.stage, ai.best, ai.score = "commit", chosen.move, chosen.order
+    end
   end
 
-  local function analyse(candidate, sign)
-    local undo = Chess.push(pos, candidate.move)
+  local function auto_draw(count)
+    return count >= 5 or pos.halfmove >= 150 or Chess.dead(pos)
+  end
+
+  local function analyse(candidate, sign, deeper)
+    local undo = Chess.push(pos,candidate.move)
     local replies = Chess.legal(pos)
     local score
     if #replies == 0 then
-      score = Chess.in_check(pos,pos.turn) and 100000 or 0
+      score = Chess.in_check(pos,pos.turn) and MATE or 0
     else
       local repeated = (history[Chess.key(pos)] or 0) + 1
-      if Chess.dead(pos) or repeated >= 5 or pos.halfmove >= 150 then score = 0
+      if auto_draw(repeated) then score = 0
       else
-        local worst = math.huge
-        for _, reply in ipairs(replies) do
-          worst = math.min(worst, sign*after_score(pos,reply,candidate.abs))
+        local ranked, worst, raw_worst = {}, math.huge, nil
+        for i, reply in ipairs(replies) do
+          local absolute = after_score(pos,reply,candidate.abs)
+          local signed = sign*absolute
+          if deeper then
+            -- Favor forced responses, while always retaining the most
+            -- damaging immediate reply even when it isn't a check.
+            local back = Chess.push(pos,reply)
+            local check = Chess.in_check(pos,pos.turn)
+            Chess.pop(pos,back)
+            ranked[i] = {move=reply,abs=absolute,signed=signed,
+                         order=signed-(check and 120 or 0),serial=i}
+          end
+          if signed < worst then worst, raw_worst = signed, ranked[i] end
         end
-        score = worst * 0.93 + sign*candidate.abs * 0.07 - math.min(60,#replies)*0.24
-        if claim_reason(repeated, pos.halfmove) then score = math.min(0,score) end
+        score = worst*0.93 + sign*candidate.abs*0.07 - math.min(60,#replies)*0.24
+        candidate.claim = claim_reason(repeated,pos.halfmove) ~= nil
+        if candidate.claim then score = math.min(0,score) end
+        if deeper then
+          table.sort(ranked,function(a,b)
+            if a.order == b.order then return a.serial < b.serial end
+            return a.order < b.order
+          end)
+          local kept = {raw_worst}
+          for _, option in ipairs(ranked) do
+            if #kept >= HARD_REPLIES then break end
+            if option ~= raw_worst then kept[#kept+1] = option end
+          end
+          candidate.options = kept
+        end
       end
     end
     Chess.pop(pos,undo)
     return score
   end
 
+  local function counterplay(candidate, reply, sign)
+    local root = Chess.push(pos,candidate.move)
+    local response = Chess.push(pos,reply.move)
+    local counters = Chess.legal(pos)
+    local score
+    if #counters == 0 then
+      score = Chess.in_check(pos,pos.turn) and -MATE or 0
+    else
+      local repeated = (history[Chess.key(pos)] or 0) + 1
+      if auto_draw(repeated) then score = 0
+      else
+        local best = -math.huge
+        for _, counter in ipairs(counters) do
+          best = math.max(best,sign*after_score(pos,counter,reply.abs))
+        end
+        -- Discount material gains at the horizon; the opponent moves next.
+        score = best*0.66 + reply.signed*0.34
+        if claim_reason(repeated,pos.halfmove) then score = math.max(0,score) end
+      end
+    end
+    Chess.pop(pos,response)
+    Chess.pop(pos,root)
+    return score
+  end
+
+  local function finish_cpu_search()
+    local reason = claim_reason(repetitions,pos.halfmove)
+    if reason and ai.score < 0 then finish("Draw - "..reason.." (claimed by computer)")
+    else commit(ai.best) end
+  end
+
   local function tick(dt)
     if phase ~= "play" or pos.turn == human then return end
     if not ai then setup_search(); return end
-    if ai.index > ai.limit or ai.score >= 100000 then
-      -- Claim only when the computer has less to gain by playing on.
-      local reason = claim_reason(repetitions,pos.halfmove)
-      if reason and ai.score < 0 then finish("Draw - "..reason.." (claimed by computer)")
-      else commit(ai.best) end
+    if ai.stage == "commit" then finish_cpu_search(); return end
+
+    if ai.stage == "root" then
+      if ai.index <= ai.limit and ai.score < MATE then
+        local candidate = ai.candidates[ai.index]
+        candidate.normal = analyse(candidate,ai.sign,difficulty == 3)
+        if candidate.normal > ai.score then ai.best, ai.score = candidate.move, candidate.normal end
+        ai.index = ai.index + 1
+      elseif difficulty ~= 3 or ai.score >= MATE then finish_cpu_search()
+      else
+        -- Revisit the six best two-ply moves with one more half-move of
+        -- selective search. Store indices/scores only, never a mutated board.
+        local shortlist = {}
+        for i = 1, ai.limit do shortlist[i] = ai.candidates[i] end
+        table.sort(shortlist,function(a,b)
+          if a.normal == b.normal then return a.serial < b.serial end
+          return a.normal > b.normal
+        end)
+        ai.stage, ai.shortlist, ai.root, ai.reply = "deep", shortlist, 1, 1
+        ai.deep_limit, ai.best_deep_score, ai.lowest = math.min(#shortlist,HARD_ROOTS), -math.huge, math.huge
+      end
       return
     end
-    -- At most one reply generation per callback. The host keeps processing keys and drawing.
-    local candidate = ai.candidates[ai.index]
-    local score = analyse(candidate,ai.sign)
-    if score > ai.score then ai.best, ai.score = candidate.move, score end
-    ai.index = ai.index + 1
+
+    if ai.root > ai.deep_limit then
+      ai.best, ai.score = ai.best_deep, ai.best_deep_score
+      finish_cpu_search()
+      return
+    end
+    local candidate = ai.shortlist[ai.root]
+    local reply = candidate.options and candidate.options[ai.reply]
+    if reply then
+      ai.lowest = math.min(ai.lowest,counterplay(candidate,reply,ai.sign))
+      ai.reply = ai.reply + 1
+    end
+    if not reply or ai.reply > #candidate.options or ai.lowest == -MATE then
+      local score = candidate.normal
+      if candidate.options then
+        score = ai.lowest == -MATE and -MATE or ai.lowest*0.78 + candidate.normal*0.22
+        if candidate.claim then score = math.min(0,score) end
+      end
+      if not ai.best_deep or score > ai.best_deep_score then ai.best_deep, ai.best_deep_score = candidate.move, score end
+      ai.root, ai.reply, ai.lowest = ai.root + 1, 1, math.huge
+    end
+    -- Exactly one Chess.legal generation in each search callback. Committing a
+    -- finished search is a separate callback so even busy positions stay bounded.
   end
 
   local function current_candidates()
@@ -460,21 +696,55 @@ do
 
   local function key(k)
     local vector = vectors[vim_motion[k] or k]
-    if phase == "setup" then
-      if vector then
-        local inc = (vector[1] > 0 or vector[2] < 0) and 1 or -1
-        side_index = (side_index - 1 + inc) % 3 + 1
-      elseif k == "enter" or k == "space" then begin() end
+    local inc = vector and ((vector[1] > 0 or vector[2] < 0) and 1 or -1)
+    local enter = k == "enter" or k == "space"
+    local back = k == "b" or k == "x"
+    if phase == "mode" then
+      if inc then mode_index = (mode_index - 1 + inc) % #mode_choices + 1
+      elseif enter then
+        if mode_index == 1 then phase = "difficulty"
+        else choose_lesson() end
+      end
+      return
+    elseif phase == "difficulty" then
+      if inc then difficulty = (difficulty - 1 + inc) % #difficulty_choices + 1
+      elseif back then phase = "mode"
+      elseif enter then phase = "setup" end
+      return
+    elseif phase == "setup" then
+      if inc then side_index = (side_index - 1 + inc) % #side_choices + 1
+      elseif back then phase = "difficulty"
+      elseif enter then begin() end
+      return
+    elseif phase == "lesson_picker" then
+      if inc then
+        lesson_index = (lesson_index - 1 + inc) % #lessons + 1
+        preview_lesson()
+      elseif back then
+        phase, pos, checked = "mode", Chess.initial(), false
+      elseif enter then start_lesson() end
+      return
+    elseif phase == "lesson_done" then
+      if k == "b" or k == "x" then choose_lesson()
+      elseif k == "t" then start_lesson()
+      elseif enter then
+        if lesson_index == #lessons then choose_lesson()
+        else lesson_index = lesson_index + 1; start_lesson() end
+      end
       return
     end
-    if phase ~= "play" or pos.turn ~= human then return end
+
+    local training = phase == "lesson"
+    if not training and (phase ~= "play" or pos.turn ~= human) then return end
+    if training and k == "b" then choose_lesson(); return end
+    if training and k == "t" then start_lesson(); return end
+    if training and k == "i" then note = nil; lesson_hint = not lesson_hint; return end
 
     if promotion then
       if vector then
-        local inc = (vector[1] > 0 or vector[2] < 0) and 1 or -1
         promotion.choice = (promotion.choice - 1 + inc) % 4 + 1
       elseif k == "x" then promotion = nil
-      elseif k == "enter" or k == "space" or (tonumber(k) and #k == 1 and tonumber(k) >= 1 and tonumber(k) <= 4) then
+      elseif enter or (tonumber(k) and #k == 1 and tonumber(k) >= 1 and tonumber(k) <= 4) then
         local code = promotion_codes[tonumber(k) or promotion.choice]
         for _, m in ipairs(promotion.moves) do
           if m.promotion == code then commit(m); return end
@@ -485,7 +755,7 @@ do
 
     note = nil
     -- The source/target can also designate a written move for a prospective draw claim.
-    if k == "d" then
+    if k == "d" and not training then
       local reason = claim_reason(repetitions,pos.halfmove)
       if not reason and selected then
         local m = current_candidates()[1]
@@ -499,25 +769,25 @@ do
       else note = "No draw claim here" end
       return
     elseif vector then
-      local factor = signs[human]
+      local factor = training and signs[pos.turn] or signs[human]
       local f = math.max(0,math.min(7,cursor%16+vector[1]*factor))
       local rank = math.max(0,math.min(7,cursor//16+vector[2]*factor))
       cursor = rank*16+f
     elseif k == "x" then selected = nil
-    elseif k == "enter" or k == "space" then
+    elseif enter then
       local p = pos.board[cursor]
       if selected and cursor == selected then selected = nil
-      elseif p and ((p == p:upper()) == (human == WHITE)) then
+      elseif p and piece_color[p] == pos.turn then
         selected = cursor
         local can_move = false
         for _, m in ipairs(legal) do if m.from == selected then can_move = true; break end end
-        if not can_move then note = "No legal move with this piece" end
+        if not can_move then note = training and "Try again. This piece cannot move here." or "No legal move with this piece" end
       elseif selected then
         local choices = current_candidates()
-        if #choices == 0 then note = "Illegal move"
+        if #choices == 0 then note = training and "Try again. That move is illegal." or "Illegal move"
         elseif #choices > 1 then promotion = {moves=choices,choice=1}
         else commit(choices[1]) end
-      else note = "Select one of your pieces" end
+      else note = training and "First choose a white piece." or "Select one of your pieces" end
     end
   end
 
@@ -561,7 +831,7 @@ do
   local function draw()
     local rows, labels, targets = {}, {" "}, {}
     local reversed = (phase == "setup" and side_index == 2) or human == BLACK
-    local your_turn = phase == "play" and pos.turn == human
+    local your_turn = phase == "lesson" or (phase == "play" and pos.turn == human)
     local king = checked and pos.kings[pos.turn] or nil
     for col = 0, 7 do
       local f = reversed and 7-col or col
@@ -570,6 +840,7 @@ do
     labels[#labels+1] = " "
     rows[1] = table.concat(labels)
     if selected then for _, m in ipairs(legal) do if m.from == selected then targets[m.to]=true end end end
+    if phase == "lesson" and lesson_hint then targets[square(lessons[lesson_index].to)] = true end
     for row = 0, 7 do
       local r = reversed and row or 7-row
       local line = {tostring(r+1)}
@@ -593,12 +864,30 @@ do
     rows[10] = rows[1]
 
     local status
-    if phase == "setup" then
+    if phase == "mode" then
+      status = "Mode: " .. choice_line(mode_choices,mode_index)
+        .. " | Arrows/HJKL choose, Enter selects"
+    elseif phase == "difficulty" then
+      status = "Difficulty: " .. choice_line(difficulty_choices,difficulty)
+        .. " | Enter selects / B back"
+    elseif phase == "setup" then
       status = "Choose a side: " .. choice_line(side_choices,side_index)
-        .. " | Arrows/HJKL choose, Enter starts"
+        .. " | Enter starts / B back"
+    elseif phase == "lesson_picker" then
+      status = "Lesson " .. lesson_index .. "/" .. #lessons .. ": " .. lessons[lesson_index].title
+        .. " | Arrows/HJKL browse / Enter starts / B back"
+    elseif phase == "lesson_done" then
+      local next_tip = lesson_index == #lessons and "Enter: lessons" or "Enter: next"
+      status = "Correct! " .. next_tip .. " | " .. lessons[lesson_index].success
+        .. " | T retry / B lessons"
     elseif promotion then
       status = "Choose promotion: [" .. promotion_choices[promotion.choice] .. "]"
         .. " | Arrows/HJKL + Enter or 1Q 2R 3B 4N | X cancel"
+    elseif phase == "lesson" then
+      local lesson = lessons[lesson_index]
+      if note then status = note .. " I: hint."
+      elseif lesson_hint then status = "Hint: " .. lesson.hint .. " | I: goal / T retry"
+      else status = "I hint | " .. lesson.goal .. " | T retry / B lessons" end
     else
       local parts = {conclusion or (names[pos.turn] .. " to move")}
       if checked and not conclusion then parts[#parts+1] = "Check" end
@@ -609,18 +898,19 @@ do
             or ("Cursor " .. algebraic(cursor))
         if claim_reason(repetitions,pos.halfmove) then parts[#parts+1] = "D: claim draw" end
       end
+      parts[#parts+1] = "CPU: " .. difficulty_choices[difficulty]
       if note then parts[#parts+1] = note end
       if human_last then parts[#parts+1] = "You played " .. human_last end
       if cpu_last then parts[#parts+1] = "Computer played " .. cpu_last end
       status = table.concat(parts," | ")
     end
-    return {rows=rows,status=status,finished=phase=="done"}
+    return {rows=rows,status=status:sub(1,220),finished=phase=="done"}
   end
 
   return {
     api=1, id="chess", title="Chess",
-    summary="Play local computer chess as White, Black, or a randomly chosen side.",
-    controls="Arrows or HJKL + Enter: move/select | X: clear | D: claim draw | Promotion: arrows/HJKL + Enter (or 1-4)",
+    summary="Learn each chess piece, or play a local computer at three difficulty levels.",
+    controls="Arrows/HJKL + Enter: select/move | B: back | X: clear | Play: D draw claim | Training: I hint, T retry | Promotion: arrows/Enter or 1-4",
     width=width,height=height,tiles=tiles,
     init=init,key=key,tick=tick,draw=draw,
     _rules=Chess, -- Exposed to repository tests; ignored by the Termcade host.
