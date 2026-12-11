@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
 description = "A small terminal arcade with runtime-loaded Lua cartridges"
-license = "MIT"
+publish = false
 default-run = "termcade"
 
 [dependencies]
