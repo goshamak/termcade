@@ -188,7 +188,9 @@ fn game(s: &mut Screen, session: &Session, size: (u16, u16)) {
         s.text(1, s.h - 1, "Esc: library", Muted);
         return;
     }
-    if info.id == "chess" && info.width == 18 && info.height == 10 {
+    // Eight ranks, five lines of border/header and a two-line footer need
+    // at least 15 rows. At 14 the general compact board still fits.
+    if info.id == "chess" && info.width == 18 && info.height == 10 && s.h >= 15 {
         chess(s, session);
         return;
     }
