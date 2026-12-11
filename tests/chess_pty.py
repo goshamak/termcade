@@ -13,7 +13,12 @@ import time
 sys.dont_write_bytecode = True
 from pty_smoke import ENTER, ESC, F5, RIGHT, ROOT, UP, Terminal, screen, select_game
 
+MODE = r"Mode:\s*\[Play\]\s*/\s*Training"
+DIFFICULTY = r"Difficulty:\s*Easy\s*/\s*\[Normal\]\s*/\s*Hard"
 CHOOSE = r"Choose a side"
+WHITE = r"Choose a side:\s*\[White\]\s*/\s*Black\s*/\s*Random"
+BLACK = r"Choose a side:\s*White\s*/\s*\[Black\]\s*/\s*Random"
+CPU_PLAYED = r"Computer played [a-h][1-8]-[a-h][1-8]"
 
 
 def listing(binary, cwd):
@@ -69,12 +74,24 @@ def orientation(term, files):
     term.expect(rf"\b{separated}\b")
 
 
+def play_menu(term, difficulty="Normal"):
+    status(term, MODE)
+    term.send([ENTER])
+    status(term, DIFFICULTY)
+    if difficulty != "Normal":
+        move = b"h" if difficulty == "Easy" else RIGHT
+        term.send([move])
+        status(term, rf"Difficulty:.*\[{difficulty}\]")
+    term.send([ENTER])
+    status(term, WHITE)
+
+
 def game(binary, cwd):
     with Terminal(binary, cwd, "--game", "chess") as term:
         term.resize(32, 110)
-        status(term, r"Choose a side:\s*\[White\]\s*/\s*Black\s*/\s*Random")
+        play_menu(term)
         term.send([ENTER])
-        status(term, r"White to move.*You:\s*White")
+        status(term, r"White to move.*You:\s*White.*CPU: Normal")
         orientation(term, "abcdefgh")
         rendered = screen(term.data)
         assert sum("\u2801" <= ch <= "\u28ff" for ch in rendered) > 64, rendered
@@ -87,12 +104,21 @@ def game(binary, cwd):
         term.send([ENTER, b"k", b"k", ENTER])
         status(term, r"White to move.*You played e2-e4.*Computer played [a-h][1-8]-[a-h][1-8]")
         term.send([b"r"])
-        status(term, r"Choose a side:\s*\[White\]")
-
-        term.send([b"l"])
-        status(term, r"Choose a side:\s*White\s*/\s*\[Black\]\s*/\s*Random")
+        play_menu(term, "Easy")
+        term.send([b"b"])
+        status(term, r"Difficulty:.*\[Easy\]")
+        term.send([b"b"])
+        status(term, MODE)
         term.send([ENTER])
-        status(term, r"Black to move.*You:\s*Black.*Computer played [a-h][1-8]-[a-h][1-8]")
+        status(term, r"Difficulty:.*\[Easy\]")
+        term.send([RIGHT, RIGHT])
+        status(term, r"Difficulty:.*\[Hard\]")
+        term.send([ENTER])
+        status(term, WHITE)
+        term.send([b"l"])
+        status(term, BLACK)
+        term.send([ENTER])
+        status(term, rf"Black to move.*You:\s*Black.*CPU: Hard.*{CPU_PLAYED}")
         orientation(term, "hgfedcba")
         term.send([b"h"])
         status(term, r"Cursor f7")
@@ -103,14 +129,41 @@ def game(binary, cwd):
         term.expect(r"CARTRIDGE LIBRARY", term.send([ESC]))
         term.expect(r"Rescanned", term.send([F5]))
         term.send([ENTER])
-        status(term, CHOOSE)
+        play_menu(term, "Easy")
         term.send([RIGHT, RIGHT])
         status(term, r"Choose a side:\s*White\s*/\s*Black\s*/\s*\[Random\]")
         term.send([ENTER])
-        status(term, r"(White to move.*You:\s*White|Black to move.*You:\s*Black.*Computer played )")
+        status(term, rf"(White to move.*You:\s*White.*CPU: Easy|Black to move.*You:\s*Black.*CPU: Easy.*{CPU_PLAYED})")
         term.exit(b"\x03")
-    print("PASS: White e2-e4 plus CPU reply, Black e7-e5 after CPU opener, orientation, Random, restart, library/rescan")
+    print("PASS: White e2-e4 plus CPU reply, Black e7-e5 after CPU opener, orientation, all difficulty choices, menu back, Random, restart, library/rescan")
 
+
+def training(binary, cwd):
+    with Terminal(binary, cwd, "--game", "chess") as term:
+        term.resize(32, 110)
+        status(term, MODE)
+        term.send([b"l"])
+        status(term, r"Mode:\s*Play\s*/\s*\[Training\]")
+        term.send([ENTER])
+        status(term, r"Lesson\s+1/\d+:.*Pawn")
+        term.send([ENTER])
+        status(term, r"I hint\b.*T retry\s*/\s*B lessons")
+        term.expect(r"I hint", term.resize(15, 39))
+        term.expect(r"Hint:", term.send([b"i"]))
+        term.resize(32, 110)
+        status(term, r"Hint:")
+        term.send([ENTER, b"k", b"h", ENTER])  # e2-d3 has no capture.
+        status(term, r"Try again|Illegal|Not legal|Not that move")
+        term.send([b"t"])
+        status(term, r"I hint\b.*T retry\s*/\s*B lessons")
+        term.send([ENTER, b"k", b"k", ENTER])
+        status(term, r"Correct|Success|Solved|Lesson complete")
+        term.send([ENTER])
+        status(term, r"I hint\b.*T retry\s*/\s*B lessons")
+        term.send([b"b"])
+        status(term, r"Lesson\s+2/\d+:.*Pawn")
+        term.exit(b"\x03")
+    print("PASS: Training discovery, hint, invalid move, retry, e2-e4 with Vim, and next lesson")
 
 def hot_drop(binary, cwd):
     package = cwd / "portable copy"
@@ -132,7 +185,7 @@ def hot_drop(binary, cwd):
         select_game(term, "Chess")
         term.resize(32, 110)
         term.send([ENTER])
-        status(term, CHOOSE)
+        play_menu(term)
         term.send([ENTER])
         status(term, r"White to move.*You:\s*White")
         term.exit(b"\x03")
@@ -151,7 +204,8 @@ def responsive(binary, cwd):
         return border.count("─"), lines.index(bottom) - lines.index(border), dots, icons
 
     with Terminal(binary, cwd, "--game", "chess") as term:
-        term.expect(CHOOSE)
+        term.resize(32, 110)
+        play_menu(term)
         term.send([ENTER])
         term.expect("White to move")
         term.resize(15, 39)
@@ -168,8 +222,15 @@ def responsive(binary, cwd):
         assert board(term) == small
         term.resize(32, 110)
         status(term, r"White to move.*You:\s*White.*Cursor e2")
+        term.send([b"h"])
+        status(term, r"Cursor d2")
+        term.resize(14, 80)
+        assert board(term) == small, "exactly 14 rows did not use the compact board"
+        assert term.child.poll() is None, "process died rendering the 14-row window"
+        term.resize(32, 110)
+        status(term, r"White to move.*You:\s*White.*Cursor d2")
         term.exit(b"\x03")
-    print("PASS: live Chess resize grows board and piece artwork, preserving the same game")
+    print("PASS: live Chess resize including 80x14 preserves the game and cursor")
 
 
 def main():
@@ -179,6 +240,7 @@ def main():
         cwd = Path(tmp)
         listing(binary, cwd)
         game(binary, cwd)
+        training(binary, cwd)
         responsive(binary, cwd)
         hot_drop(binary, cwd)
 

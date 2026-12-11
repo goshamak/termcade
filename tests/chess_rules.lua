@@ -192,6 +192,184 @@ end)
 -- The optional rules-only development adapter has no UI. In the actual cartridge,
 -- independently track a board while playing via the same controls as the player.
 if cartridge.init then
+
+
+  status("Training rolls back an incorrect attempt, gives a hint, and advances after success", function()
+    local function expect_status(pattern)
+      local text = cartridge.draw().status
+      assert(text:match(pattern), ("%s not in %s"):format(pattern, text))
+      return text
+    end
+    local function board_identity()
+      local pieces = {}
+      local rows = cartridge.draw().rows
+      for rank_row = 2, 9 do
+        for file = 0, 7 do
+          local i = 2 * file + 3
+          pieces[#pieces + 1] = rows[rank_row]:sub(i, i)
+        end
+      end
+      return table.concat(pieces)
+    end
+    local function cursor_square()
+      local rows = cartridge.draw().rows
+      for rank_row = 2, 9 do
+        for file = 0, 7 do
+          local i = 2 * file + 2
+          local m = rows[rank_row]:sub(i, i)
+          if m == ">" or m == "=" then return 16 * (9 - rank_row) + file end
+        end
+      end
+    end
+    cartridge.init()
+    cartridge.key("l")
+    cartridge.key("enter")
+    expect_status("Lesson 1/")
+    cartridge.key("enter")
+    eq(cursor_square(), square("e2"), "lesson cursor on e2")
+    local before = board_identity()
+    cartridge.key("i")
+    expect_status("Hint")
+    for _, key in ipairs({"enter", "k", "h", "enter"}) do cartridge.key(key) end -- e2-d3
+    eq(board_identity(), before, "wrong pawn move must not move any piece")
+    assert(not cartridge.draw().finished, "wrong move must not end Training")
+    cartridge.key("t")
+    eq(cursor_square(), square("e2"), "lesson cursor on e2")
+    eq(board_identity(), before, "retry loads the same displayed position")
+    for _, key in ipairs({"enter", "up", "left", "enter"}) do cartridge.key(key) end -- fail again
+    eq(board_identity(), before, "second incorrect attempt changed the board")
+    cartridge.key("x")
+    local retry = cursor_square()
+    if retry == square("d3") then
+      cartridge.key("right")
+      cartridge.key("down")
+    else
+      eq(retry, square("e2"), "retry cursor after cleared selection")
+    end
+    for _, key in ipairs({"enter", "up", "up", "enter"}) do cartridge.key(key) end -- e2-e4, no second T
+    assert(board_identity() ~= before, "correct pawn move did not change the board")
+    assert(not cartridge.draw().finished, "completing lesson 1 must not end Training")
+    cartridge.key("enter")
+    expect_status("I hint")
+    cartridge.key("b")
+    expect_status("Lesson 2/")
+  end)
+
+
+  status("all ten lessons complete via the documented moves and preserve the course", function()
+    local lessons = {
+      {"e2", "e4", "advanced two squares"},
+      {"e4", "f5", "captured diagonally"},
+      {"g1", "f3", "jumped over"},
+      {"c1", "h6", "five squares diagonally"},
+      {"d1", "d7", "six squares"},
+      {"d1", "h5", "like a bishop"},
+      {"e1", "f2", "one square"},
+      {"c1", "e3", "blocks the attack"},
+      {"f7", "g7", "Checkmate"},
+      {"e1", "g1", "rook is on f1"},
+    }
+    local function cell(square_name)
+      local at = square(square_name)
+      local row = cartridge.draw().rows[9 - at // 16]
+      local i = 2 * (at % 16) + 2
+      return row:sub(i, i), row:sub(i+1, i+1)
+    end
+    local function present(symbol) return symbol ~= "_" and symbol ~= "." end
+    cartridge.init()
+    cartridge.key("right")
+    cartridge.key("enter")
+    cartridge.key("enter")
+    for index, spec in ipairs(lessons) do
+      local from, to, feedback = table.unpack(spec)
+      local mark, piece = cell(from)
+      assert((mark == ">" or mark == "=") and present(piece), from .. " should be selected at start")
+      local _, previous_destination = cell(to)
+      if index == 2 then
+        assert(previous_destination:match("[a-z]"), "pawn capture exercise should start with a black pawn at target")
+      end
+      cartridge.key("enter")
+      local dx = square(to)%16 - square(from)%16
+      local dy = square(to)//16 - square(from)//16
+      for _ = 1, math.abs(dx) do cartridge.key(dx < 0 and "h" or "l") end
+      for _ = 1, math.abs(dy) do cartridge.key(dy < 0 and "down" or "up") end
+      cartridge.key("enter")
+      local frame = cartridge.draw()
+      assert(frame.status:find("Correct!", 1, true) and frame.status:find(feedback, 1, true),
+        ("lesson %d: %s"):format(index, frame.status))
+      assert(not frame.finished, "Training must not exit when a position is solved")
+      local _, source_after = cell(from)
+      local _, destination_after = cell(to)
+      assert(not present(source_after), "origin not emptied")
+      assert(destination_after:match("[A-Z]"), "destination not occupied by a white piece")
+      if index == 10 then
+        local _, rook = cell("f1")
+        assert(rook == "R" or rook == "W", "castling lesson must move both pieces")
+      end
+      cartridge.key("enter")
+    end
+    assert(cartridge.draw().status:match("Lesson 10/10"), cartridge.draw().status)
+    cartridge.key("b")
+    assert(cartridge.draw().status:find("Mode: Play / [Training]", 1, true), cartridge.draw().status)
+  end)
+
+  status("all difficulty selections reach a legal CPU response", function()
+    local measurements = {}
+    for _, level in ipairs({"Easy", "Normal", "Hard"}) do
+      cartridge.init()
+      cartridge.key("enter")
+      if level == "Easy" then cartridge.key("left") end
+      if level == "Hard" then cartridge.key("right") end
+      cartridge.key("enter")
+      cartridge.key("right") -- Black: CPU opens without a human move.
+      cartridge.key("enter")
+      for i = 1, 130 do
+        local result = cartridge.draw()
+        assert(result.status:find("CPU: " .. level, 1, true), result.status)
+        local from, to = result.status:match("Computer played ([a-h][1-8])-([a-h][1-8])")
+        if from then
+          assert(candidate(Chess.initial(), from, to), "CPU opening is not a legal move")
+          assert(result.status:find("Black to move", 1, true), result.status)
+          measurements[level] = i - 1
+          break
+        end
+        cartridge.tick(1 / 30)
+      end
+      assert(measurements[level], "no " .. level .. " CPU opening in the tick budget")
+    end
+    assert(measurements.Easy < measurements.Normal,
+      ("Easy/Normal search tick counts were not differentiated: %d/%d"):format(measurements.Easy, measurements.Normal))
+    assert(measurements.Normal < measurements.Hard,
+      ("Normal/Hard search tick counts were not differentiated: %d/%d"):format(measurements.Normal, measurements.Hard))
+    print(("  CPU opening ticks Easy/Normal/Hard: %d/%d/%d"):format(measurements.Easy, measurements.Normal, measurements.Hard))
+    local replies = {}
+    local after_e4 = Chess.initial()
+    play(after_e4, "e2", "e4")
+    for _, level in ipairs({"Easy", "Normal", "Hard"}) do
+      math.randomseed(251537)
+      cartridge.init()
+      cartridge.key("enter")
+      if level == "Easy" then cartridge.key("left") end
+      if level == "Hard" then cartridge.key("right") end
+      for _, key in ipairs({"enter", "enter", "enter", "up", "up", "enter"}) do cartridge.key(key) end
+      assert(cartridge.draw().status:find("You played e2-e4", 1, true), cartridge.draw().status)
+      for _ = 1, 130 do
+        cartridge.tick(1 / 30)
+        local from, to = cartridge.draw().status:match("Computer played ([a-h][1-8])-([a-h][1-8])")
+        if from then
+          assert(candidate(after_e4, from, to), "illegal reply after e2-e4")
+          replies[level] = from .. "-" .. to
+          break
+        end
+      end
+      assert(replies[level], "no " .. level .. " CPU reply after e2-e4")
+    end
+    assert(replies.Easy ~= replies.Normal and replies.Normal ~= replies.Hard and replies.Easy ~= replies.Hard,
+      ("Expected distinct replies after e2-e4; got %s/%s/%s"):format(replies.Easy, replies.Normal, replies.Hard))
+    print(("  Seeded e2-e4 reply Easy/Normal/Hard: %s / %s / %s"):format(replies.Easy, replies.Normal, replies.Hard))
+
+  end)
+
   status("CPU replies stay legal across three seeded interactive games", function()
     local function aim(from, to)
       local dx, dy = to % 16 - from % 16, to // 16 - from // 16
@@ -204,10 +382,14 @@ if cartridge.init then
     end
     local total_replies = 0
     math.randomseed(251537)
-    for _ = 1, 3 do
+    for index, level in ipairs({"Easy", "Normal", "Hard"}) do
       local p = Chess.initial()
       cartridge.init()
-      cartridge.key("enter")
+      cartridge.key("enter") -- Play
+      if index == 1 then cartridge.key("h") elseif index == 3 then cartridge.key("l") end
+      cartridge.key("enter") -- chosen difficulty
+      cartridge.key("enter") -- White
+      assert(cartridge.draw().status:find("CPU: " .. level, 1, true), cartridge.draw().status)
       for _ = 1, 20 do
         local frame = cartridge.draw()
         if frame.finished then break end
@@ -231,7 +413,7 @@ if cartridge.init then
         if frame.finished then break end
 
         local resolved = false
-        for _ = 1, 60 do
+        for _ = 1, (level == "Hard" and 130 or 70) do
           cartridge.tick(1 / 30)
           frame = cartridge.draw()
           assert(#frame.status <= 220, "status exceeds Lua cartridge API's limit")
@@ -248,7 +430,7 @@ if cartridge.init then
             break
           end
         end
-        assert(resolved, "CPU failed to respond in 60 simulation ticks")
+        assert(resolved, level .. " CPU failed to respond within its simulation budget")
       end
     end
     assert(total_replies >= 20, "CPU game coverage was unexpectedly short")
