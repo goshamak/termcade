@@ -2,7 +2,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use std::path::PathBuf;
 use termcade::{
     catalog::{Catalog, directories},
-    engine::{Frame, Game},
+    engine::{ChessStyle, Frame, Game},
 };
 
 pub enum Page {
@@ -23,12 +23,22 @@ pub struct App {
     pub quitting: bool,
     pub notice: String,
     extra: Vec<PathBuf>,
+    // Process-local only. The board may preview a different theme in its picker.
+    chess_style: Option<ChessStyle>,
 }
+
+fn remember_applied(remembered: &mut Option<ChessStyle>, frame: &Frame) {
+    if let Some(style) = frame.chess_style {
+        *remembered = Some(style.applied);
+    }
+}
+
 impl App {
     pub fn new(catalog: Catalog, extra: Vec<PathBuf>) -> Self {
         Self {
             catalog,
             extra,
+            chess_style: None,
             selected: 0,
             page: Page::Library,
             quitting: false,
@@ -40,7 +50,7 @@ impl App {
             return;
         };
         let start = || {
-            let game = cart.start()?;
+            let game = cart.start_with_chess_style(self.chess_style)?;
             let frame = game.frame()?;
             Ok::<_, mlua::Error>(Session {
                 game,
@@ -49,7 +59,10 @@ impl App {
             })
         };
         self.page = match start() {
-            Ok(play) => Page::Play(Box::new(play)),
+            Ok(play) => {
+                remember_applied(&mut self.chess_style, &play.frame);
+                Page::Play(Box::new(play))
+            }
             Err(e) => Page::Failed(e.to_string()),
         };
     }
@@ -130,7 +143,10 @@ impl App {
                         _ => return,
                     };
                     match s.game.key(&name).and_then(|()| s.game.frame()) {
-                        Ok(f) => s.frame = f,
+                        Ok(f) => {
+                            remember_applied(&mut self.chess_style, &f);
+                            s.frame = f;
+                        }
                         Err(e) => self.page = Page::Failed(e.to_string()),
                     }
                 }
@@ -145,7 +161,10 @@ impl App {
             && s.fits(size)
         {
             match s.game.tick(dt).and_then(|()| s.game.frame()) {
-                Ok(f) => s.frame = f,
+                Ok(f) => {
+                    remember_applied(&mut self.chess_style, &f);
+                    s.frame = f;
+                }
                 Err(e) => self.page = Page::Failed(e.to_string()),
             }
         }
@@ -158,5 +177,70 @@ impl Session {
     pub fn fits(&self, size: (u16, u16)) -> bool {
         let (w, h) = self.minimum();
         usize::from(size.0) >= w && usize::from(size.1) >= h
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use termcade::engine::ChessStyleFrame;
+
+    fn new_chess() -> App {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("games");
+        let catalog = Catalog::discover(&[dir]);
+        let mut app = App::new(catalog, vec![]);
+        app.selected = app
+            .catalog
+            .games
+            .iter()
+            .position(|cart| cart.info.id == "chess")
+            .unwrap();
+        app.play();
+        app
+    }
+
+    fn action(app: &mut App, code: KeyCode) {
+        app.key(KeyEvent::new(code, KeyModifiers::NONE), (80, 24));
+    }
+
+    fn style(app: &App) -> ChessStyleFrame {
+        match &app.page {
+            Page::Play(session) => session.frame.chess_style.unwrap(),
+            _ => panic!("expected to be inside Chess"),
+        }
+    }
+
+    fn pick(app: &mut App) {
+        action(app, KeyCode::Left);
+        action(app, KeyCode::Enter);
+    }
+
+    #[test]
+    fn chess_remembers_only_applied_style_until_program_exit() {
+        let mut app = new_chess();
+        assert_eq!(style(&app).visible(), ChessStyle::D);
+        pick(&mut app);
+        action(&mut app, KeyCode::Right);
+        assert_eq!(style(&app).visible(), ChessStyle::E);
+        assert_eq!(style(&app).applied, ChessStyle::D);
+        // R at a temporary preview restores the prior choice.
+        action(&mut app, KeyCode::Char('r'));
+        assert_eq!(style(&app).visible(), ChessStyle::D);
+        assert_eq!(style(&app).preview, None);
+        pick(&mut app);
+        action(&mut app, KeyCode::Char('l'));
+        action(&mut app, KeyCode::Char('l'));
+        action(&mut app, KeyCode::Enter);
+        assert_eq!(style(&app).applied, ChessStyle::F);
+        action(&mut app, KeyCode::Esc);
+        assert!(matches!(app.page, Page::Library));
+        action(&mut app, KeyCode::Enter);
+        assert_eq!(style(&app).visible(), ChessStyle::F);
+        pick(&mut app);
+        action(&mut app, KeyCode::Char('l'));
+        assert_eq!(style(&app).visible(), ChessStyle::A);
+        action(&mut app, KeyCode::Char('b'));
+        assert_eq!(style(&app).visible(), ChessStyle::F);
+        assert_eq!(style(&new_chess()).visible(), ChessStyle::D);
     }
 }

@@ -82,11 +82,86 @@ pub struct Info {
     pub height: usize,
     pub tiles: BTreeMap<u8, Tile>,
 }
+impl Info {
+    /// The built-in chess layout owns theme rendering, not arbitrary cartridges.
+    pub fn uses_chess_board(&self) -> bool {
+        self.id == "chess" && self.width == 18 && self.height == 10
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChessStyle {
+    A,
+    B,
+    C,
+    D,
+    E,
+    F,
+}
+
+impl ChessStyle {
+    fn parse(value: Value, field: &str) -> Result<Self> {
+        if let Value::String(name) = value {
+            match &*name.as_bytes() {
+                b"A" => return Ok(Self::A),
+                b"B" => return Ok(Self::B),
+                b"C" => return Ok(Self::C),
+                b"D" => return Ok(Self::D),
+                b"E" => return Ok(Self::E),
+                b"F" => return Ok(Self::F),
+                _ => {}
+            }
+        }
+        Err(Error::runtime(format!(
+            "chess_style.{field} must be A, B, C, D, E, or F"
+        )))
+    }
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::A => "A",
+            Self::B => "B",
+            Self::C => "C",
+            Self::D => "D",
+            Self::E => "E",
+            Self::F => "F",
+        }
+    }
+}
+
+/// Chess may present a temporary preview without changing its applied theme.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChessStyleFrame {
+    pub applied: ChessStyle,
+    pub preview: Option<ChessStyle>,
+}
+
+impl ChessStyleFrame {
+    fn read(frame: &Table) -> Result<Option<Self>> {
+        let table = match frame.raw_get::<Value>("chess_style")? {
+            Value::Nil => return Ok(None),
+            Value::Table(table) => table,
+            _ => return Err(Error::runtime("chess_style must be a table")),
+        };
+        let applied = ChessStyle::parse(table.raw_get("applied")?, "applied")?;
+        let preview = match table.raw_get::<Value>("preview")? {
+            Value::Nil => None,
+            value => Some(ChessStyle::parse(value, "preview")?),
+        };
+        Ok(Some(Self { applied, preview }))
+    }
+
+    pub fn visible(self) -> ChessStyle {
+        self.preview.unwrap_or(self.applied)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frame {
     pub rows: Vec<Vec<u8>>,
     pub status: String,
     pub finished: bool,
+    pub chess_style: Option<ChessStyleFrame>,
 }
 
 fn plain(t: &Table, key: &str, max: usize, required: bool) -> Result<String> {
@@ -263,6 +338,16 @@ impl Game {
         self.fuel.set(FUEL);
         self.init.call(())
     }
+    pub(crate) fn start_with_chess_style(&self, style: Option<ChessStyle>) -> Result<()> {
+        if self.info.uses_chess_board()
+            && let Some(style) = style
+        {
+            self.fuel.set(FUEL);
+            self.init.call(style.code())
+        } else {
+            self.start()
+        }
+    }
     pub fn key(&self, key: &str) -> Result<()> {
         self.fuel.set(FUEL);
         self.key.call(key)
@@ -301,6 +386,11 @@ impl Game {
             rows: out,
             status: plain(&value, "status", 220, false)?,
             finished,
+            chess_style: if self.info.uses_chess_board() {
+                ChessStyleFrame::read(&value)?
+            } else {
+                None
+            },
         })
     }
 }

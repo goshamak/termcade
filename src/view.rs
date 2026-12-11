@@ -2,6 +2,7 @@ use crate::{
     app::{App, Page, Session},
     screen::{Screen, clean},
 };
+use crossterm::style::Colored;
 use termcade::engine::{Ink::*, TileBackground};
 
 fn cols(text: &str) -> usize {
@@ -190,7 +191,7 @@ fn game(s: &mut Screen, session: &Session, size: (u16, u16)) {
     }
     // Eight ranks, five lines of border/header and a two-line footer need
     // at least 15 rows. At 14 the general compact board still fits.
-    if info.id == "chess" && info.width == 18 && info.height == 10 && s.h >= 15 {
+    if info.uses_chess_board() && s.h >= 15 {
         chess(s, session);
         return;
     }
@@ -263,8 +264,14 @@ fn game(s: &mut Screen, session: &Session, size: (u16, u16)) {
             s.text(x, y + bh + 3, mode, Amber);
         }
     } else {
-        // At default 80x24 this renders the entire score line even for a wide board.
-        s.text(0, y + bh + 3, &clean(&frame.status, 220), Green);
+        // The 14-row fallback has only one line for status. Keep both picker
+        // actions visible in that line even with the longest style name.
+        let compact_picker = frame
+            .chess_style
+            .and_then(|choice| choice.preview)
+            .map(|style| format!("Style {} | Enter apply / B cancel", style.code()));
+        let status = compact_picker.as_deref().unwrap_or(&frame.status);
+        s.text(0, y + bh + 3, &clean(status, 220), Green);
     }
 }
 
@@ -273,6 +280,13 @@ fn game(s: &mut Screen, session: &Session, size: (u16, u16)) {
 fn chess(s: &mut Screen, session: &Session) {
     let frame = &session.frame;
     let tiles = &session.game.info.tiles;
+    // The six palettes distinguish armies by color. Keep the older, textured
+    // silhouettes in monochrome so white and black are still recognizable.
+    let monochrome = Colored::ansi_color_disabled_memoized();
+    let style = frame
+        .chess_style
+        .filter(|_| !monochrome)
+        .map(|choice| choice.visible());
     let bottom_lines = if s.h >= 19 { 3 } else { 2 };
     let measure = |sidebar: usize, footer: usize| {
         let limit = (s.w - 6 - sidebar) / 8;
@@ -297,6 +311,12 @@ fn chess(s: &mut Screen, session: &Session) {
         "Chess  /  FINISHED"
     } else if session.paused {
         "Chess  /  PAUSED"
+    } else if monochrome
+        && frame
+            .chess_style
+            .is_some_and(|choice| choice.preview.is_some())
+    {
+        "Chess  /  NO_COLOR"
     } else {
         "Chess"
     };
@@ -360,7 +380,7 @@ fn chess(s: &mut Screen, session: &Session) {
                     ink = accent.ink;
                 }
             }
-            let art = crate::chess_art::sprite(symbol, cols, rows);
+            let art = crate::chess_art::sprite(symbol, cols, rows, style);
             for dy in 0..rows {
                 s.panel(
                     xx,

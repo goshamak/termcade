@@ -272,7 +272,11 @@ do
   local WHITE, BLACK = "w", "b"
   local names = {w="White", b="Black"}
   local signs = {w=1,b=-1}
-  local mode_choices = {"Play", "Training"}
+  local mode_choices = {"Play", "Training", "Piece Style"}
+  local style_codes = "ABCDEF"
+  local style_names = {"A Classic", "B Geometry", "C Outlines",
+                       "D Pixel silhouettes", "E Line art", "F Mosaic"}
+  local applied_style, preview_style, style_notice
   local difficulty_choices = {"Easy", "Normal", "Hard"}
   local side_choices = {"White", "Black", "Random"}
   local lessons = {
@@ -496,7 +500,10 @@ do
     end
   end
 
-  local function init()
+  local function init(saved_style)
+    applied_style = type(saved_style) == "string" and #saved_style == 1
+      and style_codes:find(saved_style,1,true) or 4
+    preview_style, style_notice = nil, nil
     mode_index, difficulty, side_index, lesson_index, lesson_hint = 1, 2, 1, 1, false
     human, phase = nil, "mode"
     pos, cursor, selected, promotion = Chess.initial(), 20, nil, nil
@@ -700,10 +707,24 @@ do
     local enter = k == "enter" or k == "space"
     local back = k == "b" or k == "x"
     if phase == "mode" then
-      if inc then mode_index = (mode_index - 1 + inc) % #mode_choices + 1
+      if inc then
+        mode_index = (mode_index - 1 + inc) % #mode_choices + 1
+        style_notice = nil
       elseif enter then
+        style_notice = nil
         if mode_index == 1 then phase = "difficulty"
-        else choose_lesson() end
+        elseif mode_index == 2 then choose_lesson()
+        else phase, preview_style = "piece_style", applied_style end
+      end
+      return
+    elseif phase == "piece_style" then
+      if inc then
+        preview_style = (preview_style - 1 + inc) % #style_names + 1
+      elseif back then
+        phase, preview_style, style_notice = "mode", nil, "Kept: " .. style_names[applied_style]
+      elseif enter then
+        applied_style = preview_style
+        phase, preview_style, style_notice = "mode", nil, "Applied: " .. style_names[applied_style]
       end
       return
     elseif phase == "difficulty" then
@@ -866,7 +887,10 @@ do
     local status
     if phase == "mode" then
       status = "Mode: " .. choice_line(mode_choices,mode_index)
-        .. " | Arrows/HJKL choose, Enter selects"
+        .. " | " .. (style_notice or "Arrows/HJKL choose, Enter selects")
+    elseif phase == "piece_style" then
+      status = "Style: [" .. style_names[preview_style] .. "] | Enter apply / B cancel | "
+        .. table.concat(style_names," / ")
     elseif phase == "difficulty" then
       status = "Difficulty: " .. choice_line(difficulty_choices,difficulty)
         .. " | Enter selects / B back"
@@ -904,7 +928,9 @@ do
       if cpu_last then parts[#parts+1] = "Computer played " .. cpu_last end
       status = table.concat(parts," | ")
     end
-    return {rows=rows,status=status:sub(1,220),finished=phase=="done"}
+    local style = {applied=style_codes:sub(applied_style,applied_style)}
+    if preview_style then style.preview = style_codes:sub(preview_style,preview_style) end
+    return {rows=rows,status=status:sub(1,220),finished=phase=="done",chess_style=style}
   end
 
   return {

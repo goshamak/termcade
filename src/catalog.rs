@@ -1,4 +1,4 @@
-use crate::engine::{Game, Info, MAX_SOURCE};
+use crate::engine::{ChessStyle, Game, Info, MAX_SOURCE};
 use std::{
     collections::{BTreeSet, HashSet},
     env,
@@ -15,13 +15,17 @@ pub struct Cartridge {
 }
 impl Cartridge {
     pub fn start(&self) -> mlua::Result<Game> {
+        self.start_with_chess_style(None)
+    }
+
+    pub fn start_with_chess_style(&self, style: Option<ChessStyle>) -> mlua::Result<Game> {
         let game = Game::load(&self.path.to_string_lossy(), &self.source)?;
         if game.info != self.info {
             return Err(mlua::Error::runtime(
                 "cartridge metadata changed between discovery and launch; keep the descriptor constant",
             ));
         }
-        game.start()?;
+        game.start_with_chess_style(style)?;
         Ok(game)
     }
 }

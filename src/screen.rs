@@ -142,7 +142,10 @@ impl Screen {
     pub fn panel_art(&mut self, x: usize, y: usize, art: &str) {
         if let Some(row) = self.rows.get_mut(y) {
             for (p, ch) in row.iter_mut().skip(x).zip(art.chars()) {
-                if matches!(ch, '\u{2801}'..='\u{28ff}') {
+                if ch.width() == Some(1)
+                    && (matches!(ch, '\u{2801}'..='\u{28ff}')
+                        || crate::chess_art::approved_glyph(ch))
+                {
                     p.ch = ch;
                 }
             }
@@ -239,5 +242,26 @@ impl Screen {
         }
         queue!(out, ResetColor)?;
         out.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn panel_art_overlays_only_approved_single_column_glyphs() {
+        let mut screen = Screen::new(16, 1);
+        screen.panel(0, 0, 15, None, Ink::Amber, Some(TileBackground::Dark));
+        screen.panel_art(1, 0, "⠁▚╲◆🙂\u{0301}\u{fe0f}\n\u{2800}▄┿A ");
+        assert_eq!(
+            screen.rows[0].iter().map(|p| p.ch).collect::<String>(),
+            " ⠁▚╲◆     ▄    "
+        );
+        assert!(
+            screen.rows[0]
+                .iter()
+                .all(|p| { p.ink == Ink::Amber && p.background == Some(TileBackground::Dark) })
+        );
     }
 }
