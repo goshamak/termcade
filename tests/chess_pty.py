@@ -141,6 +141,79 @@ def board_colors(term, accept_highlight=False):
         assert 24 in backgrounds, "missing cursor highlight"
 
 
+def sprite_edge_ink(ch):
+    """Decode the ink occupying the left/right/top/bottom of a terminal glyph."""
+    blocks = " ▘▝▀▖▌▞▛▗▚▐▜▄▙▟█"
+    if "\u2801" <= ch <= "\u28ff":
+        bits = ord(ch) - 0x2800
+        return tuple(bool(bits & edge) for edge in (0x47, 0xB8, 0x09, 0xC0))
+    if ch in blocks:
+        bits = blocks.index(ch)
+        return tuple(bool(bits & edge) for edge in (0b0101, 0b1010, 0b0011, 0b1100))
+    return (
+        True,
+        True,
+        ch not in "─═╴╶╷┌┐┬╭╮",
+        ch not in "─═╴╶┴└┘╰╯╚╝",
+    )
+
+
+def assert_opening_piece_gutters(term, style, width, height):
+    cells = paint_cells(term.data)
+    top, bottom, left, right, _ = board_profile(term)
+    cols = (right - left + 1 - 6) // 8
+    rows = (bottom - top - 3) // 8
+    expected = {(80, 24): (4, 2), (132, 48): (10, 5)}
+    assert (cols, rows) == expected[width, height], (style, cols, rows)
+    edges = {}
+    for rank in (0, 1, 6, 7):
+        for file in range(8):
+            y = top + 2 + rank * rows
+            x = left + 3 + file * cols
+            tile = [
+                [cells[yy][xx] for xx in range(x, x + cols)]
+                for yy in range(y, y + rows)
+            ]
+            ink = [[sprite_edge_ink(ch) for ch, _, _ in row] for row in tile]
+            expected_bg = 235 if (rank + file) % 2 else 239
+            expected_fg = 81 if rank < 2 else 252
+            assert all(bg == expected_bg for row in tile for _, _, bg in row), (style, rank, file)
+            marks = [(ch, fg) for row in tile for ch, fg, _ in row if ch != " "]
+            assert marks and all(fg == expected_fg for _, fg in marks), (style, rank, file, marks)
+            sides = (
+                any(row[0][0] for row in ink),
+                any(row[-1][1] for row in ink),
+                any(pixel[2] for pixel in ink[0]),
+                any(pixel[3] for pixel in ink[-1]),
+            )
+            assert not any(sides[:2]), (
+                "piece touches a file boundary", style, width, height, rank, file, sides
+            )
+            if rows >= 5:
+                assert not any(sides[2:]), (
+                    "large piece touches a rank boundary", style, width, height, rank, file, sides
+                )
+            edges[rank, file] = sides
+
+    # All adjacent pieces on both sides of the opening position, including
+    # pawns the same color as the row of pieces immediately beside them.
+    horizontal, vertical = 0, 0
+    for (rank, file), piece in edges.items():
+        beside = edges.get((rank, file + 1))
+        below = edges.get((rank + 1, file))
+        if beside is not None:
+            horizontal += 1
+            assert not (piece[1] and beside[0]), (
+                "touching opening files", style, width, height, rank, file
+            )
+        if below is not None:
+            vertical += 1
+            assert not (piece[3] and below[2]), (
+                "touching opening ranks", style, width, height, rank, file
+            )
+    assert (horizontal, vertical) == (28, 16)
+
+
 def art_pixels(art):
     return sum(("\u2500" <= ch <= "\u259f") or ("\u2801" <= ch <= "\u28ff") for ch in art)
 
@@ -287,6 +360,7 @@ def style_workflow(binary, cwd):
                 art = "".join(pixels)
                 assert art_pixels(art) > 32, (code, rows, columns, art)
                 board_colors(term)
+                assert_opening_piece_gutters(term, code, columns, rows)
                 if code in "ABC":
                     assert any("\u2801" <= ch <= "\u28ff" for ch in art), (code, art)
                 if code == "D":
@@ -347,7 +421,7 @@ def style_workflow(binary, cwd):
         style_menu(term, "D")
         assert board_profile(term)[4] == by_size[24, 80]["D"], "a fresh process did not restore D"
         term.exit(b"\x03")
-    print("PASS: six distinct A–F previews at 80×24 and 132×48, colors, cancel/apply, Play/Training, R/Esc/F5 and fresh D")
+    print("PASS: A–F previews, 28 horizontal/16 vertical opening gaps at both sizes, colors, cancel/apply, Play/Training, R/Esc/F5 and fresh D")
 
 
 def no_color(binary, cwd):

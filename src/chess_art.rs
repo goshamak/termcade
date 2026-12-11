@@ -122,12 +122,12 @@ fn legacy_sprite(piece: char, cols: usize, rows: usize) -> Option<Vec<String>> {
         _ => return None,
     };
     let dark = matches!(piece, '♚'..='♟');
-    let width = if cols >= 8 { cols - 2 } else { cols };
-    let offset = (cols - width) / 2;
-    let sample = |x: usize, y: usize| {
-        let sx = ((x * 2 + 1) * 13) / (width * 4);
-        let sy = ((y * 2 + 1) * 16) / (rows * 8);
-        let filled = |x: usize, y: usize| shape[y].as_bytes()[x] == b'#';
+    let raster = PieceRaster::new(cols, rows, 4);
+    let filled = |x: usize, y: usize| shape[y].as_bytes()[x] == b'#';
+    Some(braille_cells(cols, rows, |x, y| {
+        let Some((sx, sy)) = raster.source(x, y, 13, 16) else {
+            return false;
+        };
         filled(sx, sy)
             && (!dark
                 || sx == 0
@@ -139,38 +139,10 @@ fn legacy_sprite(piece: char, cols: usize, rows: usize) -> Option<Vec<String>> {
                 || !filled(sx, sy - 1)
                 || !filled(sx, sy + 1)
                 || (x + y).is_multiple_of(4))
-    };
-    Some(
-        (0..rows)
-            .map(|r| {
-                (0..cols)
-                    .map(|c| {
-                        if !(offset..offset + width).contains(&c) {
-                            return ' ';
-                        }
-                        let x = (c - offset) * 2;
-                        let mut bits = 0;
-                        for (dy, masks) in [[1, 8], [2, 16], [4, 32], [64, 128]].iter().enumerate()
-                        {
-                            for (dx, mask) in masks.iter().enumerate() {
-                                if sample(x + dx, r * 4 + dy) {
-                                    bits |= mask;
-                                }
-                            }
-                        }
-                        if bits == 0 {
-                            ' '
-                        } else {
-                            char::from_u32(0x2800 + bits).unwrap()
-                        }
-                    })
-                    .collect()
-            })
-            .collect(),
-    )
+    }))
 }
 
-// The six shipped alternatives use the same artwork and sizing as their previews.
+// The six shipped themes share the board geometry but draw only inside each cell.
 fn piece_index(piece: char) -> Option<usize> {
     Some(match piece {
         '♔' | '♚' => 0,
@@ -709,12 +681,15 @@ const ART_C: [[&[&[u8]]; 6]; 2] = [
 
 const ART_D: [[&[&[u8]]; 6]; 2] = [
     [
-        &[b"...##...", b".######.", b"...##...", b"..####.."],
-        &[b".#.##.#.", b".######.", b"..####..", b".######."],
-        &[b"...##...", b"..##.#..", b"..#.##..", b".######."],
-        &[b"...###..", b".##.###.", b"###..##.", b"....####"],
-        &[b".##..##.", b".######.", b"..####..", b".######."],
-        &[b"........", b"...##...", b"..####..", b"..####.."],
+        // At two rows there are just four block scanlines. Keep three for the
+        // silhouette and one for the vertical gap. These masks were drawn at
+        // that exact resolution rather than decimating the decorative ones.
+        &[b"..##..", b"######", b"..##.."],
+        &[b"#.##.#", b"######", b".####."],
+        &[b"..##..", b".#.##.", b".####."],
+        &[b"..###.", b"###.##", b"...###"],
+        &[b"##..##", b"######", b"######"],
+        &[b"......", b"..##..", b".####."],
     ],
     [
         &[
@@ -830,12 +805,12 @@ const ART_D: [[&[&[u8]]; 6]; 2] = [
 
 const ART_E: [[&[&str]; 6]; 2] = [
     [
-        &[" ─┼─", " ┌┴┐"],
-        &["╲╱╲╱", " ╰╯ "],
-        &[" ╱╲ ", "╰─╱ "],
-        &[" ╱┐ ", "└╮│ "],
-        &["└┘└┘", " ├┤ "],
-        &[" ╭╮ ", " ╰╯ "],
+        &[" ─┼ ", " ╶┴ "],
+        &[" ╲╱ ", " ╰╯ "],
+        &[" ╱╲ ", " ╰╴ "],
+        &[" ╱┐ ", " └╯ "],
+        &[" ┌┐ ", " └┘ "],
+        &["    ", " ╰╯ "],
     ],
     [
         &[
@@ -885,12 +860,12 @@ const ART_E: [[&[&str]; 6]; 2] = [
 
 const ART_F: [[&[&str]; 6]; 2] = [
     [
-        &["─▐▌─", " ▟▙ "],
-        &["◀◆◆▶", " ▄▄ "],
+        &[" ─▌ ", " ▝▀ "],
+        &[" ◆◆ ", " ▀▀ "],
         &[" ◇╱ ", " ╰╯ "],
-        &["▲▀◁ ", " ▙█▄"],
-        &["▙▄▄▟", " ▌▐ "],
-        &[" ●  ", " ▟▟ "],
+        &[" ▲◁ ", " ▀▝ "],
+        &[" ▙▟ ", " ▝▘ "],
+        &[" ●  ", " ▀  "],
     ],
     [
         &[
@@ -938,27 +913,69 @@ const ART_F: [[&[&str]; 6]; 2] = [
     ],
 ];
 
-fn render_braille(shape: &[&[u8]], cols: usize, rows: usize) -> Vec<String> {
-    let dots = shape.len();
-    let width = if cols >= 8 { cols - 2 } else { cols };
-    let offset = (cols - width) / 2;
-    let sample = |x: usize, y: usize| {
-        let sx = ((x * 2 + 1) * dots) / (width * 4);
-        let sy = ((y * 2 + 1) * dots) / (rows * 8);
-        shape[sy][sx] == b'#'
-    };
+// The 8×3 stencils fit the common 10×5 tile without sacrificing a complete
+// border row. Larger tiles can keep the original decorative 10×5 stencils.
+const ART_E_MID: [&[&str]; 6] = [
+    &["   ╷    ", " ╶─┼─╴  ", " ╰─┴─╯  "],
+    &[" ╲│╱│╱  ", "  ╲╱╲╱  ", " ╚═══╝  "],
+    &["   ╱╲   ", "  ╱╱ ╲  ", " ╰─┴─╯  "],
+    &["   ╱│   ", "  ╱└─╮  ", " ╲┐  │  "],
+    &[" ││ ││  ", " └┘┬└┘  ", " ╚═══╝  "],
+    &["   ╭╮   ", "  ╭╯╰╮  ", "  ╰──╯  "],
+];
+const ART_F_MID: [&[&str]; 6] = [
+    &["   ▐▌   ", " ─▄██▄─ ", " ▟████▙ "],
+    &[" ◆ ◇ ◆  ", " ╲▲██▲╱ ", " ◀▟██▙▶ "],
+    &["   ◇◇   ", " ◁▌╱█▐▷ ", " ╰─██─╯ "],
+    &["   ▲╮   ", " ◀█◐██▙ ", " ▟███▄  "],
+    &[" ▌▐▌▐▌▐ ", " ▀████▀ ", " └▄██▄┘ "],
+    &["   ●    ", "  ╰▄╯   ", " ─▄█▄─  "],
+];
+
+struct PieceRaster {
+    x: std::ops::Range<usize>,
+    y: std::ops::Range<usize>,
+}
+
+impl PieceRaster {
+    fn new(cols: usize, rows: usize, dots_per_row: usize) -> Self {
+        let (width, height) = (cols * 2, rows * dots_per_row);
+        let x_gap = (width / 8).max(1);
+        let y_gap = (height / 8).max(1);
+        // A tiny block sprite has only four halves vertically; align it low
+        // and keep a clear upper half-line instead of squeezing it to two.
+        let bottom_gap = if rows == 2 && dots_per_row == 2 {
+            0
+        } else {
+            y_gap
+        };
+        Self {
+            x: x_gap..width - x_gap,
+            y: y_gap..height - bottom_gap,
+        }
+    }
+
+    fn source(&self, x: usize, y: usize, width: usize, height: usize) -> Option<(usize, usize)> {
+        if !self.x.contains(&x) || !self.y.contains(&y) {
+            return None;
+        }
+        Some((
+            ((x - self.x.start) * 2 + 1) * width / (self.x.len() * 2),
+            ((y - self.y.start) * 2 + 1) * height / (self.y.len() * 2),
+        ))
+    }
+}
+
+fn braille_cells(cols: usize, rows: usize, sample: impl Fn(usize, usize) -> bool) -> Vec<String> {
     const BRAILLE: [[u32; 2]; 4] = [[1, 8], [2, 16], [4, 32], [64, 128]];
     (0..rows)
         .map(|row| {
             (0..cols)
                 .map(|col| {
-                    if !(offset..offset + width).contains(&col) {
-                        return ' ';
-                    }
                     let mut bits = 0;
                     for (dy, offsets) in BRAILLE.iter().enumerate() {
                         for (dx, bit) in offsets.iter().enumerate() {
-                            if sample((col - offset) * 2 + dx, row * 4 + dy) {
+                            if sample(col * 2 + dx, row * 4 + dy) {
                                 bits |= bit;
                             }
                         }
@@ -974,28 +991,33 @@ fn render_braille(shape: &[&[u8]], cols: usize, rows: usize) -> Vec<String> {
         .collect()
 }
 
+fn render_braille(shape: &[&[u8]], cols: usize, rows: usize) -> Vec<String> {
+    let raster = PieceRaster::new(cols, rows, 4);
+    braille_cells(cols, rows, |x, y| {
+        raster
+            .source(x, y, shape[0].len(), shape.len())
+            .is_some_and(|(sx, sy)| shape[sy][sx] == b'#')
+    })
+}
+
 const BLOCKS: [char; 16] = [
     ' ', '▘', '▝', '▀', '▖', '▌', '▞', '▛', '▗', '▚', '▐', '▜', '▄', '▙', '▟', '█',
 ];
 fn render_blocks(which: usize, cols: usize, rows: usize) -> Vec<String> {
-    let width = if cols >= 8 { cols - 2 } else { cols };
-    let x_padding = (cols - width) / 2;
-    let shape = ART_D[usize::from(cols >= 6 && rows >= 3)][which];
-    let in_w = shape[0].len();
-    let in_h = shape.len();
+    let shape = ART_D[usize::from(rows >= 3)][which];
+    let raster = PieceRaster::new(cols, rows, 2);
     let sample = |x: usize, y: usize| {
-        let xx = ((x * 2 + 1) * in_w) / (width * 4);
-        let yy = ((y * 2 + 1) * in_h) / (rows * 4);
-        u8::from(shape[yy][xx] == b'#')
+        u8::from(
+            raster
+                .source(x, y, shape[0].len(), shape.len())
+                .is_some_and(|(sx, sy)| shape[sy][sx] == b'#'),
+        )
     };
     (0..rows)
         .map(|y| {
             (0..cols)
                 .map(|x| {
-                    if !(x_padding..x_padding + width).contains(&x) {
-                        return ' ';
-                    }
-                    let xx = (x - x_padding) * 2;
+                    let xx = x * 2;
                     let yy = y * 2;
                     let bits = sample(xx, yy)
                         | (sample(xx + 1, yy) << 1)
@@ -1010,18 +1032,25 @@ fn render_blocks(which: usize, cols: usize, rows: usize) -> Vec<String> {
 
 fn render_stencil(
     chosen: &[[&[&str]; 6]; 2],
+    middle: &[&[&str]; 6],
     which: usize,
     cols: usize,
     rows: usize,
 ) -> Vec<String> {
-    // Hand-tuned rather than stretching corners or diagonal line characters.
-    let large = cols >= 10 && rows >= 5;
-    let sprite = chosen[usize::from(large)][which];
-    let x = (cols - if large { 10 } else { 4 }) / 2;
+    let (sprite, width) = if cols >= 12 && rows >= 7 {
+        (chosen[1][which], 10)
+    } else if cols >= 10 && rows >= 5 {
+        (middle[which], 8)
+    } else {
+        // Compact art has its own blank side columns and the lower strokes
+        // stop at mid-cell rather than touching the following rank.
+        (chosen[0][which], 4)
+    };
+    let x = (cols - width) / 2;
     let y = (rows - sprite.len()) / 2;
     let mut picture = vec![" ".repeat(cols); rows];
     for (r, chars) in sprite.iter().enumerate() {
-        let trailing = cols - x - chars.chars().count();
+        let trailing = cols - x - width;
         picture[y + r] = format!("{}{}{}", " ".repeat(x), chars, " ".repeat(trailing));
     }
     picture
@@ -1050,6 +1079,9 @@ pub(crate) fn approved_glyph(ch: char) -> bool {
             | '╰'
             | '╱'
             | '╲'
+            | '╴'
+            | '╶'
+            | '╷'
             | '▀'
             | '▄'
             | '█'
@@ -1098,8 +1130,8 @@ pub fn sprite(
         ChessStyle::B => render_braille(ART_B[resolution][index], cols, rows),
         ChessStyle::C => render_braille(ART_C[resolution][index], cols, rows),
         ChessStyle::D => render_blocks(index, cols, rows),
-        ChessStyle::E => render_stencil(&ART_E, index, cols, rows),
-        ChessStyle::F => render_stencil(&ART_F, index, cols, rows),
+        ChessStyle::E => render_stencil(&ART_E, &ART_E_MID, index, cols, rows),
+        ChessStyle::F => render_stencil(&ART_F, &ART_F_MID, index, cols, rows),
     })
 }
 
@@ -1128,6 +1160,102 @@ mod tests {
             assert_eq!(drawings.len(), 12, "colliding silhouettes at {w}×{h}");
         }
         assert_eq!(sprite('♚', 4, 1, None), None);
+    }
+
+    // Filled subpixels on a glyph's left, right, top and bottom edges.
+    // Box-drawing caps touch only the sides they connect to; unmodelled
+    // glyphs are treated conservatively as reaching every edge.
+    fn glyph_edges(ch: char) -> [bool; 4] {
+        if ch == ' ' {
+            [false; 4]
+        } else if ('\u{2801}'..='\u{28ff}').contains(&ch) {
+            [0x47, 0xb8, 0x09, 0xc0].map(|edge| (ch as u32 - 0x2800) & edge != 0)
+        } else if let Some(bits) = BLOCKS.iter().position(|&block| block == ch) {
+            [0b0101, 0b1010, 0b0011, 0b1100].map(|edge| bits & edge != 0)
+        } else {
+            [
+                true,
+                true,
+                !matches!(
+                    ch,
+                    '─' | '═' | '╴' | '╶' | '╷' | '┌' | '┐' | '┬' | '╭' | '╮'
+                ),
+                !matches!(
+                    ch,
+                    '─' | '═' | '╴' | '╶' | '┴' | '└' | '┘' | '╰' | '╯' | '╚' | '╝'
+                ),
+            ]
+        }
+    }
+
+    fn picture_edges(picture: &[String]) -> [bool; 4] {
+        let (mut left, mut right, mut top, mut bottom) = (false, false, false, false);
+        for (i, row) in picture.iter().enumerate() {
+            left |= glyph_edges(row.chars().next().unwrap())[0];
+            right |= glyph_edges(row.chars().next_back().unwrap())[1];
+            if i == 0 {
+                top = row.chars().any(|ch| glyph_edges(ch)[2]);
+            }
+            if i + 1 == picture.len() {
+                bottom = row.chars().any(|ch| glyph_edges(ch)[3]);
+            }
+        }
+        [left, right, top, bottom]
+    }
+
+    #[test]
+    fn piece_ink_stays_apart_inside_unchanged_cells() {
+        let styles = [
+            None,
+            Some(ChessStyle::A),
+            Some(ChessStyle::B),
+            Some(ChessStyle::C),
+            Some(ChessStyle::D),
+            Some(ChessStyle::E),
+            Some(ChessStyle::F),
+        ];
+        for style in styles {
+            for (w, h) in [
+                (4, 2),
+                (5, 2),
+                (6, 3),
+                (8, 4),
+                (10, 5),
+                (12, 6),
+                (14, 7),
+                (18, 9),
+            ] {
+                let edges: Vec<_> = "♔♕♖♗♘♙♚♛♜♝♞♟"
+                    .chars()
+                    .map(|piece| {
+                        let bitmap = sprite(piece, w, h, style).unwrap();
+                        assert_eq!(bitmap.len(), h);
+                        assert!(bitmap.iter().all(|row| row.chars().count() == w));
+                        assert!(bitmap.iter().any(|row| !row.trim().is_empty()));
+                        let edge = picture_edges(&bitmap);
+                        assert!(
+                            !edge[0] && !edge[1],
+                            "no side gap {style:?}: {piece}, {w}×{h}"
+                        );
+                        if h >= 4 {
+                            assert!(
+                                !edge[2] && !edge[3],
+                                "no vertical inset {style:?}: {piece}, {w}×{h}"
+                            );
+                        }
+                        edge
+                    })
+                    .collect();
+                for upper in &edges {
+                    for lower in &edges {
+                        assert!(
+                            !upper[3] || !lower[2],
+                            "touching ranks {style:?} at {w}×{h}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
