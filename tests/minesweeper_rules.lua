@@ -9,12 +9,13 @@ end
 local function eq(got, want, context)
   assert(got == want, ("%s: expected %s, got %s"):format(context, tostring(want), tostring(got)))
 end
-local function neighbors(x, y)
+local function neighbors(x, y, width, height)
   local points = {}
+  width, height = width or W, height or H
   for dy = -1, 1 do
     for dx = -1, 1 do
       local xx, yy = x + dx, y + dy
-      if (dx ~= 0 or dy ~= 0) and xx >= 1 and xx <= W and yy >= 1 and yy <= H then
+      if (dx ~= 0 or dy ~= 0) and xx >= 1 and xx <= width and yy >= 1 and yy <= height then
         points[#points + 1] = {xx, yy}
       end
     end
@@ -32,34 +33,37 @@ end
 local function audit(board, start)
   assert(type(board.signature) == "string" and #board.signature > 0)
   assert(not board.mines[start], "first open was mined")
+  local grid = board.grid
+  local width, height = grid and (grid.width or grid.w) or W, grid and (grid.height or grid.h) or H
   local n, safe = 0, nil
-  for y = 1, H do
-    for x = 1, W do
-      local i = core.index(x, y)
+  for y = 1, height do
+    for x = 1, width do
+      local i = core.index(x, y, grid)
       if board.mines[i] then
         n = n + 1
         assert(type(board.mines[i]) == "boolean", "truthy mine must be a boolean")
       else
         safe = i
         local want = 0
-        for _, xy in ipairs(neighbors(x, y)) do
-          if board.mines[core.index(xy[1], xy[2])] then want = want + 1 end
+        for _, xy in ipairs(neighbors(x, y, width, height)) do
+          if board.mines[core.index(xy[1], xy[2], grid)] then want = want + 1 end
         end
         eq(board.clues[i], want, ("clue at %d,%d"):format(x,y))
       end
     end
   end
-  assert(safe and n > 0 and n < W * H)
+  assert(safe and n > 0 and n < width * height)
   eq(board.count, n, "declared mine count")
 end
 local function generate(x, y, previous, opts, quota)
-  local start = core.index(x,y)
+  local start = core.index(x,y,opts and opts.grid)
   local gen = assert(core.new_generator(start, previous, opts))
   for calls = 1, 25000 do
     local status, board, where = core.generate_step(gen, quota)
     if status == "ready" then
       assert(board, "ready has no board")
       audit(board, start)
+      eq(board.clues[start], 0, "automatic starter opens a zero")
       assert(core.verify(board, start), ("generator accepted an unverified board at %d,%d"):format(x,y))
       assert(where == "random" or where == "fallback", "missing generation path")
       return board, where, calls
@@ -105,6 +109,46 @@ ok("forced fallback stays first-click-safe and verified on every square", functi
   local a = generate(1, 1, nil, {random_limit=0}, 1)
   local b = generate(1, 1, a.signature, {random_limit=0}, 7)
   assert(a.signature ~= b.signature, "fallback reused the previous mask despite available alternatives")
+end)
+
+ok("rectangular and extreme grid sizes use rounded 15% and verified starts", function()
+  local attempts, fallbacks = 0, 0
+  for case, dims in ipairs({{6,6},{6,14},{18,6},{18,14},{11,13},{13,7}}) do
+    local width, height = table.unpack(dims)
+    local grid = assert(core.make_grid(width, height))
+    eq(grid.width or grid.w, width, "grid width")
+    eq(grid.height or grid.h, height, "grid height")
+    local mines = math.floor((width * height * 15 + 50) / 100)
+    eq(core.automatic_mines(grid), mines, "rounded density")
+    for y = 1, height do
+      for x = 1, width do
+        eq(core.index(x,y,grid), (y - 1) * width + x, "actual grid indexing")
+      end
+    end
+    local previous
+    local points = {{1,1},{width,1},{width,height},{1,height},
+      {1,math.floor(height/2)},{math.floor(width/2),1},
+      {width,math.floor(height/2)},{math.floor(width/2),height},
+      {math.floor(width/2),math.floor(height/2)}}
+    for turn, xy in ipairs(points) do
+      for n = 1, 3 do
+        math.randomseed(6917 + case * 10753 + turn * 28513 + n * 101)
+        local opts = {grid=grid}
+        if n == 3 then opts.random_limit = 0 end
+        local board, where = generate(xy[1], xy[2], previous, opts, 43)
+        assert(board.grid, "ready board lost grid geometry")
+        eq(board.grid.width or board.grid.w, width, "board width")
+        eq(board.grid.height or board.grid.h, height, "board height")
+        eq(board.count, mines, "actual density")
+        assert(board.signature ~= previous, "same size restart reused previous arrangement")
+        if n == 3 then eq(where, "fallback", "forced emergency generator") end
+        previous = board.signature
+        attempts = attempts + 1
+        if where == "fallback" then fallbacks = fallbacks + 1 end
+      end
+    end
+  end
+  print(("  %d verified grids with automatic counts; %d fallback"):format(attempts, fallbacks))
 end)
 
 local function reference_flood(board, start, flags)
@@ -275,6 +319,42 @@ if cart.init then
     assert(cart.draw().status:match("^Start:"), cart.draw().status)
     cart.key("b")
     assert(cart.draw().status:match("^Choose a board:"), cart.draw().status)
+  end)
+
+  ok("incorrect chording animates the same triggered mine, then reveals wrong flags and all mines", function()
+    cart.init()
+    cart.key("right")
+    cart.key("enter")
+    cart.key("enter")
+    for _ = 1, 100 do
+      if not cart.draw().status:match("^Checking") then break end
+      cart.tick(1/30)
+    end
+    assert(cart.draw().status:match("Safe start: F5"), cart.draw().status)
+    -- Garden F4 is an exposed '1'. Flag the innocent F3 instead of E3
+    -- and chord on F4 to verify the first actual mine is the blast origin.
+    for _, key in ipairs({"k", "k", "f", "j", "enter"}) do cart.key(key) end
+    local first = cart.draw()
+    assert(first.status:match("Wave") or first.status:match("Blast"), first.status)
+    assert(not first.status:match("Game over"), "loss screen displayed before the blast")
+    local initial_wave, waves, frame = table.concat(first.rows), 0, first
+    for _ = 1, 120 do
+      cart.tick(1/30)
+      frame = cart.draw()
+      if frame.status:match("Game over") then break end
+      if table.concat(frame.rows) ~= initial_wave then waves = waves + 1 end
+    end
+    assert(waves > 2, "blast is not visibly animated across frames")
+    assert(frame.status:match("Mine hit at E3.*Game over"), frame.status)
+    local rows = frame.playfield and frame.playfield.rows or frame.rows
+    eq(rows[3]:sub(5,5), "!", "triggered mine marker at E3")
+    eq(rows[3]:sub(6,6), "X", "wrong flag at F3")
+    local _, revealed = table.concat(rows):gsub("M","")
+    eq(revealed, 9, "all nine other Garden mines visible")
+    cart.key("n")
+    assert(cart.draw().status:match("Start: F5"), cart.draw().status)
+    cart.key("b")
+    assert(cart.draw().status:match("Choose a board"), cart.draw().status)
   end)
 end
 
