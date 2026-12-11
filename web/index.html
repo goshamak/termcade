@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Termcade</title>
+<link rel="stylesheet" href="/app.css">
+<script defer src="/app.js"></script>
+</head>
+<body>
+<header class="masthead"><h1>Termcade</h1><p id="status" role="status">Connecting…</p></header>
+<main>
+<div class="toolbar"><p id="instructions">Click the display to play with your keyboard, or use the controls below.</p>
+<label>Display size <select id="scale"><option value="auto">Fit width</option><option value="small">Small</option><option value="normal">Normal</option><option value="large">Large</option></select></label></div>
+<div id="viewport" class="viewport" tabindex="0" aria-label="Termcade display" aria-describedby="instructions"><div id="terminal" role="region" aria-label="Game screen"></div></div>
+<section aria-label="Touch controls" class="controls">
+<div class="dpad" aria-label="Direction pad">
+<button data-key="up" class="up" aria-label="Up">↑</button><button data-key="left" class="left" aria-label="Left">←</button><button data-key="down" class="down" aria-label="Down">↓</button><button data-key="right" class="right" aria-label="Right">→</button>
+</div>
+<div class="actions">
+<button data-key="enter" class="primary">Enter</button><button data-key="space">Space</button><button data-key="?">Help (?)</button><button data-key="esc">Esc</button>
+<button data-key="p">Pause (P)</button><button data-key="r">Restart (R)</button><button data-key="f5">Rescan</button>
+<button data-key="f">F</button><button data-key="n">N</button><button data-key="b">B</button><button data-key="i">I</button><button data-key="t">T</button>
+</div>
+</section>
+</main>
+</body>
+</html>

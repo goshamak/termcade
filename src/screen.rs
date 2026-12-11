@@ -1,10 +1,13 @@
 use crossterm::{
     cursor::MoveTo,
     queue,
-    style::{Color, Print, ResetColor, SetBackgroundColor, SetForegroundColor},
+    style::{Color, Colored, Print, ResetColor, SetBackgroundColor, SetForegroundColor},
     terminal::{Clear, ClearType},
 };
-use std::io::{self, Write};
+use std::{
+    fmt::Write as _,
+    io::{self, Write},
+};
 use termcade::engine::{Ink, TileBackground};
 use unicode_width::UnicodeWidthChar;
 
@@ -21,8 +24,8 @@ pub fn clean(s: &str, limit: usize) -> String {
         })
         .collect()
 }
-fn color(ink: Ink) -> Color {
-    Color::AnsiValue(match ink {
+fn color_index(ink: Ink) -> u8 {
+    match ink {
         Ink::Paper => 252,
         Ink::Muted => 245,
         Ink::Red => 203,
@@ -32,22 +35,19 @@ fn color(ink: Ink) -> Color {
         Ink::Blue => 75,
         Ink::Violet => 141,
         Ink::Pink => 212,
-    })
-}
-fn background(value: Option<TileBackground>) -> Color {
-    use TileBackground::*;
-    match value {
-        None => Color::Reset,
-        Some(value) => Color::AnsiValue(match value {
-            Light => 239,
-            Dark => 235,
-            Cursor => 24,
-            Selected => 54,
-            Target => 22,
-            Last => 23,
-            Check => 88,
-        }),
     }
+}
+fn background_index(value: Option<TileBackground>) -> Option<u8> {
+    use TileBackground::*;
+    value.map(|value| match value {
+        Light => 239,
+        Dark => 235,
+        Cursor => 24,
+        Selected => 54,
+        Target => 22,
+        Last => 23,
+        Check => 88,
+    })
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Pixel {
@@ -55,7 +55,7 @@ struct Pixel {
     ink: Ink,
     background: Option<TileBackground>,
 }
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Screen {
     pub w: usize,
     pub h: usize,
@@ -213,10 +213,7 @@ impl Screen {
             if old.is_some_and(|s| s.rows[y] == *row) {
                 continue;
             }
-            let end = row
-                .iter()
-                .rposition(|p| p.ch != ' ' || p.background.is_some())
-                .map_or(0, |i| i + 1);
+            let end = row_end(row);
             queue!(
                 out,
                 MoveTo(0, y as u16),
@@ -234,8 +231,8 @@ impl Screen {
                 }
                 queue!(
                     out,
-                    SetForegroundColor(color(ink)),
-                    SetBackgroundColor(background(bg)),
+                    SetForegroundColor(Color::AnsiValue(color_index(ink))),
+                    SetBackgroundColor(background_index(bg).map_or(Color::Reset, Color::AnsiValue)),
                     Print(run)
                 )?;
             }
@@ -243,6 +240,57 @@ impl Screen {
         queue!(out, ResetColor)?;
         out.flush()
     }
+
+    /// A single-line SSE payload built from the same cells as the TUI.
+    pub fn web_json(&self) -> String {
+        let monochrome = Colored::ansi_color_disabled_memoized();
+        let mut data = format!("{{\"width\":{},\"height\":{},\"rows\":[", self.w, self.h);
+        for (y, row) in self.rows.iter().enumerate() {
+            if y != 0 {
+                data.push(',');
+            }
+            data.push('[');
+            for (i, cells) in row[..row_end(row)]
+                .chunk_by(|a, b| monochrome || (a.ink == b.ink && a.background == b.background))
+                .enumerate()
+            {
+                if i != 0 {
+                    data.push(',');
+                }
+                data.push_str("[\"");
+                for p in cells {
+                    match p.ch {
+                        '\\' => data.push_str("\\\\"),
+                        '"' => data.push_str("\\\""),
+                        c if c <= '\u{1f}' => write!(data, "\\u{:04x}", u32::from(c)).unwrap(),
+                        c => data.push(c),
+                    }
+                }
+                let first = cells[0];
+                let fg = color_index(if monochrome { Ink::Paper } else { first.ink });
+                write!(data, "\",{fg},").unwrap();
+                let bg = if monochrome {
+                    None
+                } else {
+                    background_index(first.background)
+                };
+                match bg {
+                    Some(bg) => write!(data, "{bg}").unwrap(),
+                    None => data.push_str("null"),
+                }
+                data.push(']');
+            }
+            data.push(']');
+        }
+        data.push_str("]}");
+        data
+    }
+}
+
+fn row_end(row: &[Pixel]) -> usize {
+    row.iter()
+        .rposition(|p| p.ch != ' ' || p.background.is_some())
+        .map_or(0, |i| i + 1)
 }
 
 #[cfg(test)]
@@ -263,5 +311,28 @@ mod tests {
                 .iter()
                 .all(|p| { p.ink == Ink::Amber && p.background == Some(TileBackground::Dark) })
         );
+    }
+
+    #[test]
+    fn browser_frame_keeps_unicode_color_and_json_boundaries() {
+        let mut screen = Screen::new(12, 2);
+        screen.text(0, 0, "<\"\\", Ink::Amber);
+        screen.panel(
+            3,
+            0,
+            2,
+            Some((0, '♞')),
+            Ink::Green,
+            Some(TileBackground::Dark),
+        );
+        let snapshot = screen.web_json();
+        assert!(snapshot.starts_with("{\"width\":11,\"height\":2,\"rows\":["));
+        assert!(!snapshot.contains(['\r', '\n']));
+        if Colored::ansi_color_disabled_memoized() {
+            assert!(snapshot.contains(r#"["<\"\\♞ ",252,null]"#));
+        } else {
+            assert!(snapshot.contains(r#"["<\"\\",221,null],["♞ ",119,235]"#));
+        }
+        assert!(snapshot.ends_with(",[]]}"));
     }
 }

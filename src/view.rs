@@ -34,7 +34,39 @@ fn game_caption(s: &mut Screen, x: usize, y: usize, caption: &str) {
     };
     s.text_in(x, y, caption, Cyan, right.saturating_sub(x));
 }
-pub fn render(app: &App, size: (u16, u16)) -> Screen {
+pub fn browser_link(size: (u16, u16), url: &str, connected: bool) -> Screen {
+    let mut s = Screen::new(size.0, size.1);
+    let x = usize::from(s.w >= 76) * 2;
+    let width = s.w.saturating_sub(2 * x);
+    let bottom = s.h.saturating_sub(1);
+    s.text(x, 0, "Browser view", Cyan);
+    if s.h >= 5 {
+        s.rule(x, 1, width, Muted);
+    }
+    let first = if s.h >= 8 { 3 } else { 1 };
+    let after = s.wrap(x, first, width, bottom, url, Green);
+    if after < bottom {
+        s.text(
+            x,
+            after + usize::from(after + 1 < bottom),
+            if connected {
+                "Browser connected. Game stays live."
+            } else {
+                "Open this private link on this computer. The browser and terminal share one game."
+            },
+            Paper,
+        );
+    }
+    s.text(
+        x,
+        bottom,
+        "Enter / Esc: return   F2: show this link again",
+        Amber,
+    );
+    s
+}
+
+pub fn render(app: &App, size: (u16, u16), browser_playing: bool) -> Screen {
     let mut s = Screen::new(size.0, size.1);
     if let Page::Play(session) = &app.page
         && let Some(scroll) = session.help_scroll
@@ -56,7 +88,7 @@ pub fn render(app: &App, size: (u16, u16)) -> Screen {
     match &app.page {
         Page::Library => library(&mut s, app),
         Page::Play(session) => {
-            game(&mut s, session, size);
+            game(&mut s, session, size, browser_playing);
             help_hint(&mut s);
         }
         Page::Issues(index) => {
@@ -202,20 +234,23 @@ fn library(s: &mut Screen, app: &App) {
         Paper,
     );
 }
-fn game(s: &mut Screen, session: &Session, size: (u16, u16)) {
+fn game(s: &mut Screen, session: &Session, size: (u16, u16), browser_playing: bool) {
     let info = &session.game.info;
     let frame = &session.frame;
     let Some(board) = session.board_view(size) else {
         header(s, &info.title);
         let (w, h) = session.minimum();
+        let detail = if browser_playing {
+            "The shared game stays active in the browser."
+        } else {
+            "Game held while the terminal is too small."
+        };
         s.wrap(
             1,
             5,
             s.w.saturating_sub(2),
             s.h.saturating_sub(1),
-            &format!(
-                "Resize to at least {w} x {h} to play. Game held while the terminal is too small."
-            ),
+            &format!("Resize to at least {w} x {h} to play here. {detail}"),
             Amber,
         );
         return;

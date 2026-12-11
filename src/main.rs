@@ -4,10 +4,11 @@ mod help;
 mod screen;
 mod shutdown;
 mod view;
+mod web;
 use app::App;
 use crossterm::{
     cursor::{Hide, Show},
-    event::{self, Event},
+    event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
     execute,
     style::ResetColor,
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
@@ -27,11 +28,22 @@ const HELP: &str = "Termcade • terminal arcade with Lua cartridges
   termcade                       Open the cartridge library
   termcade --game ID             Play a cartridge directly
   termcade --plugins PATH        Also scan PATH (repeatable)
+  termcade --web                 Enable local browser play without prompting
+  termcade --no-web              Use only the terminal without prompting
   termcade --list                List games and report rejected cartridges
   termcade --help                Show this help
 
 Library: Up/Down, Enter, F5 rescan, I issues, Q quit
-In game: ? controls, P pause, R restart, Esc library, Ctrl+C quit";
+In game: ? controls, P pause, R restart, Esc library, Ctrl+C quit
+When browser play is enabled: F2 displays the private local link";
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum BrowserMode {
+    #[default]
+    Ask,
+    Enabled,
+    Disabled,
+}
 
 #[derive(Default)]
 struct Options {
@@ -39,6 +51,7 @@ struct Options {
     list: bool,
     game: Option<String>,
     extra: Vec<PathBuf>,
+    browser: BrowserMode,
 }
 fn options(args: impl IntoIterator<Item = OsString>) -> Result<Options, String> {
     let mut opt = Options::default();
@@ -47,6 +60,17 @@ fn options(args: impl IntoIterator<Item = OsString>) -> Result<Options, String> 
         match arg.to_str() {
             Some("-h" | "--help") => opt.help = true,
             Some("-l" | "--list") => opt.list = true,
+            Some("--web" | "--no-web") => {
+                let mode = if arg == "--web" {
+                    BrowserMode::Enabled
+                } else {
+                    BrowserMode::Disabled
+                };
+                if opt.browser != BrowserMode::Ask && opt.browser != mode {
+                    return Err("choose either --web or --no-web, not both".into());
+                }
+                opt.browser = mode;
+            }
             Some("--game") => {
                 opt.game = Some(
                     args.next()
@@ -85,27 +109,163 @@ impl Drop for Terminal {
         let _ = terminal::disable_raw_mode();
     }
 }
-fn tui(mut app: App) -> io::Result<()> {
+fn browser_consent(signals: &shutdown::Shutdown) -> io::Result<Option<bool>> {
+    struct Prompt;
+    impl Drop for Prompt {
+        fn drop(&mut self) {
+            let _ = terminal::disable_raw_mode();
+        }
+    }
+    terminal::enable_raw_mode()?;
+    let _prompt = Prompt;
+    let mut out = io::stdout().lock();
+    write!(out, "Start browser view? [y/N] ")?;
+    out.flush()?;
+    let decision = loop {
+        if signals.requested() {
+            break None;
+        }
+        if !event::poll(Duration::from_millis(100))? {
+            continue;
+        }
+        if let Event::Key(key) = event::read()?
+            && key.kind == KeyEventKind::Press
+        {
+            if quit_key(key) {
+                break None;
+            }
+            if !(key.modifiers - KeyModifiers::SHIFT).is_empty() {
+                continue;
+            }
+            match key.code {
+                KeyCode::Enter | KeyCode::Esc | KeyCode::Char('n' | 'N') => break Some(false),
+                KeyCode::Char('y' | 'Y') => break Some(true),
+                _ => {}
+            }
+        }
+    };
+    write!(out, "\r\n")?;
+    out.flush()?;
+    Ok(decision)
+}
+
+fn quit_key(key: KeyEvent) -> bool {
+    key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL)
+}
+
+const BROWSER_SIZE: (u16, u16) = (128, 40);
+
+fn browser_key(input: &str) -> Option<KeyEvent> {
+    let code = match input {
+        "left" => KeyCode::Left,
+        "right" => KeyCode::Right,
+        "up" => KeyCode::Up,
+        "down" => KeyCode::Down,
+        "enter" => KeyCode::Enter,
+        "esc" => KeyCode::Esc,
+        "space" => KeyCode::Char(' '),
+        "home" => KeyCode::Home,
+        "end" => KeyCode::End,
+        "pageup" => KeyCode::PageUp,
+        "pagedown" => KeyCode::PageDown,
+        "f5" => KeyCode::F(5),
+        _ => match input.as_bytes() {
+            [k @ b'!'..=b'~'] => KeyCode::Char(char::from(k.to_ascii_lowercase())),
+            _ => return None,
+        },
+    };
+    Some(KeyEvent::new(code, KeyModifiers::NONE))
+}
+
+fn tui(mut app: App, mode: BrowserMode) -> io::Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(io::Error::other(
             "interactive mode needs a terminal; try --list or --help",
         ));
     }
     let signals = shutdown::Shutdown::arm()?;
+    let enabled = match mode {
+        BrowserMode::Enabled => true,
+        BrowserMode::Disabled => false,
+        BrowserMode::Ask => match browser_consent(&signals)? {
+            Some(enabled) => enabled,
+            None => return Ok(()),
+        },
+    };
+    let browser = if enabled {
+        match web::Web::start() {
+            Ok(service) => {
+                println!("Browser view: {}", service.url());
+                println!("Open the link on this computer. Press F2 in Termcade to see it again.");
+                Some(service)
+            }
+            Err(err) => {
+                eprintln!("Browser view unavailable: {err}. Continuing in the terminal.");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let mut link_open = browser.is_some();
     let _guard = Terminal::enter()?;
     let mut output = BufWriter::new(io::stdout());
     let mut old = None;
+    let mut old_browser = None;
+    let mut last_browser = None;
     let period = Duration::from_millis(33);
     let mut last = Instant::now();
     while !signals.requested() {
+        if let Some(service) = &browser {
+            // A remote client cannot monopolize this loop or delay terminal keys.
+            for key in (0..16).map_while(|_| service.try_key()) {
+                if let Some(key) = browser_key(&key) {
+                    app.key(key, BROWSER_SIZE);
+                }
+                if app.quitting {
+                    break;
+                }
+            }
+        }
+        if app.quitting {
+            break;
+        }
+        let connected = browser.as_ref().is_some_and(web::Web::has_watchers);
+        if let Some(service) = &browser
+            && connected
+            && last_browser.is_none_or(|t: Instant| t.elapsed() >= Duration::from_millis(16))
+        {
+            last_browser = Some(Instant::now());
+            let screen = view::render(&app, BROWSER_SIZE, false);
+            if old_browser.as_ref() != Some(&screen) {
+                service.publish(screen.web_json());
+                old_browser = Some(screen);
+            }
+        }
         let size = terminal::size()?;
-        let screen = view::render(&app, size);
+        let screen = if let Some(service) = &browser
+            && link_open
+        {
+            view::browser_link(size, service.url(), connected)
+        } else {
+            view::render(&app, size, connected)
+        };
         screen.paint(&mut output, old.as_ref())?;
         old = Some(screen);
         if event::poll(period.saturating_sub(last.elapsed()))? {
             for _ in 0..32 {
-                if let Event::Key(k) = event::read()? {
-                    app.key(k, terminal::size()?);
+                if let Event::Key(k) = event::read()?
+                    && k.kind != KeyEventKind::Release
+                {
+                    if browser.is_some() && k.code == KeyCode::F(2) && k.modifiers.is_empty() {
+                        if k.kind == KeyEventKind::Press {
+                            link_open = !link_open;
+                        }
+                    } else if !link_open || quit_key(k) {
+                        app.key(k, terminal::size()?);
+                    } else if matches!(k.code, KeyCode::Esc | KeyCode::Enter) {
+                        link_open = false;
+                    }
                 }
                 if app.quitting || !event::poll(Duration::ZERO)? {
                     break;
@@ -119,7 +279,11 @@ fn tui(mut app: App) -> io::Result<()> {
             let now = Instant::now();
             let dt = (now - last).as_secs_f64().min(0.1);
             last = now;
-            app.tick(dt, terminal::size()?);
+            if connected {
+                app.tick(dt, BROWSER_SIZE);
+            } else if !link_open {
+                app.tick(dt, terminal::size()?);
+            }
         }
     }
     output.flush()
@@ -150,7 +314,7 @@ fn run() -> Result<(), String> {
             .ok_or_else(|| format!("no cartridge '{id}'; see --list"))?;
         app.play();
     }
-    tui(app).map_err(|e| e.to_string())
+    tui(app, opt.browser).map_err(|e| e.to_string())
 }
 fn main() -> ExitCode {
     match run() {

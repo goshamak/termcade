@@ -83,7 +83,7 @@ def move_logical(term, x, y):
 
 
 def configurable_board(binary, cwd, legacy=False):
-    with Terminal(binary, cwd, "--game", "minesweeper") as term:
+    with Terminal(binary, cwd, "--game", "minesweeper", browser_prompt=legacy) as term:
         status(term, MENU)
         term.send([ENTER])
         status(term, DEFAULT)
@@ -146,8 +146,8 @@ def configurable_board(binary, cwd, legacy=False):
     print(f"PASS: 18×14 and 6×6, 38/5 automatic mines, cancel, N size persistence, resize ({display})")
 
 
-def random_game(binary, cwd):
-    with Terminal(binary, cwd, "--game", "minesweeper") as term:
+def random_game(binary, cwd, legacy=False):
+    with Terminal(binary, cwd, "--game", "minesweeper", browser_prompt=legacy) as term:
         status(term, MENU)
         enter_default(term)
         move_to(term, 6, 5)
@@ -170,8 +170,8 @@ def random_game(binary, cwd):
     print("PASS: random mode, four Vim motions, first safe reveal, R and Esc")
 
 
-def fixed_game(binary, cwd):
-    with Terminal(binary, cwd, "--game", "minesweeper") as term:
+def fixed_game(binary, cwd, legacy=False):
+    with Terminal(binary, cwd, "--game", "minesweeper", browser_prompt=legacy) as term:
         status(term, MENU)
         term.send([RIGHT, ENTER])
         status(term, r"Start:")
@@ -215,7 +215,7 @@ def fixed_game(binary, cwd):
     print("PASS: fixed level start, safe reveal, flag protection/toggle, mine loss and restart")
 
 
-def hot_drop(binary, cwd):
+def hot_drop(binary, cwd, legacy=False):
     package = cwd / "mines portable"
     plugins = package / "games"
     plugins.mkdir(parents=True)
@@ -223,7 +223,7 @@ def hot_drop(binary, cwd):
     shutil.copy2(binary, launcher)
     for name in ("prism-break.lua", "stackfall.lua", "chess.lua"):
         shutil.copy2(ROOT / "games" / name, plugins / name)
-    with Terminal(launcher, cwd) as term:
+    with Terminal(launcher, cwd, browser_prompt=legacy) as term:
         term.expect(r"CARTRIDGE LIBRARY")
         term.expect(r"Stackfall")
         assert "Minesweeper" not in screen(term.data)
@@ -247,10 +247,11 @@ def main():
     with tempfile.TemporaryDirectory(prefix="termcade-mines-smoke-") as tmp:
         cwd = Path(tmp)
         list_games(binary, cwd)
-        random_game(binary, cwd)
+        # An API v1 host predating the browser option expects no extra flag.
+        random_game(binary, cwd, args.legacy)
         configurable_board(binary, cwd, args.legacy)
-        fixed_game(binary, cwd)
-        hot_drop(binary, cwd)
+        fixed_game(binary, cwd, args.legacy)
+        hot_drop(binary, cwd, args.legacy)
 
 
 if __name__ == "__main__":

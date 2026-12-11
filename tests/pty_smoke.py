@@ -69,15 +69,18 @@ def screen(data):
 class Terminal:
     """Own both ends of the PTY so attributes can be checked after the child exits."""
 
-    def __init__(self, binary, directory, *args):
+    def __init__(self, binary, directory, *args, browser_prompt=False):
         self.master, self.slave = pty.openpty()
         self.data = bytearray()
         self.child = None
         try:
             self.set_size(32, 80)
             self.original = termios.tcgetattr(self.slave)
+            options = args
+            if not browser_prompt and not {"--web", "--no-web"}.intersection(args):
+                options = ("--no-web", *args)
             self.child = subprocess.Popen(
-                [binary, *args],
+                [binary, *options],
                 stdin=self.slave,
                 stdout=self.slave,
                 stderr=self.slave,
