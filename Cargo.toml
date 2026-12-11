@@ -2,13 +2,18 @@
 name = "termcade"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.88"
 description = "A small terminal arcade with runtime-loaded Lua cartridges"
 license = "MIT"
 default-run = "termcade"
 
 [dependencies]
 crossterm = "0.29"
+unicode-width = "0.2"
 mlua = { version = "0.11", features = ["lua54", "vendored"] }
+
+[target.'cfg(unix)'.dependencies]
+signal-hook = "0.3"
 
 [profile.release]
 strip = true

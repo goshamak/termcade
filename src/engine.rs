@@ -39,12 +39,12 @@ impl Ink {
         })
     }
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tile {
     pub glyph: [u8; 2],
     pub ink: Ink,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Info {
     pub id: String,
     pub title: String,

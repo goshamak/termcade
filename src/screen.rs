@@ -1,0 +1,166 @@
+use crossterm::{
+    cursor::MoveTo,
+    queue,
+    style::{Color, Print, ResetColor, SetForegroundColor},
+    terminal::{Clear, ClearType},
+};
+use std::io::{self, Write};
+use termcade::engine::Ink;
+use unicode_width::UnicodeWidthChar;
+
+/// Untrusted text must never contribute terminal controls or unstable cell widths.
+pub fn clean(s: &str, limit: usize) -> String {
+    s.chars()
+        .take(limit)
+        .map(|ch| {
+            if !ch.is_control() && ch.width() == Some(1) {
+                ch
+            } else {
+                ' '
+            }
+        })
+        .collect()
+}
+fn color(ink: Ink) -> Color {
+    Color::AnsiValue(match ink {
+        Ink::Paper => 252,
+        Ink::Muted => 245,
+        Ink::Red => 203,
+        Ink::Amber => 221,
+        Ink::Green => 119,
+        Ink::Cyan => 81,
+        Ink::Blue => 75,
+        Ink::Violet => 141,
+        Ink::Pink => 212,
+    })
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Pixel {
+    ch: char,
+    ink: Ink,
+}
+#[derive(Clone)]
+pub struct Screen {
+    pub w: usize,
+    pub h: usize,
+    rows: Vec<Vec<Pixel>>,
+}
+impl Screen {
+    pub fn new(w: u16, h: u16) -> Self {
+        // Preserve the physical last column to avoid autowrap in terminals with delayed wrap.
+        let w = usize::from(w.saturating_sub(1)).min(200);
+        let h = usize::from(h).min(80);
+        Self {
+            w,
+            h,
+            rows: vec![
+                vec![
+                    Pixel {
+                        ch: ' ',
+                        ink: Ink::Paper
+                    };
+                    w
+                ];
+                h
+            ],
+        }
+    }
+    pub fn text(&mut self, x: usize, y: usize, s: &str, ink: Ink) {
+        self.text_in(x, y, s, ink, self.w.saturating_sub(x));
+    }
+    pub fn text_in(&mut self, x: usize, y: usize, s: &str, ink: Ink, width: usize) {
+        let Some(row) = self.rows.get_mut(y) else {
+            return;
+        };
+        for (p, ch) in row.iter_mut().skip(x).take(width).zip(s.chars()) {
+            p.ch = if ch.is_control() || ch.width() != Some(1) {
+                ' '
+            } else {
+                ch
+            };
+            p.ink = ink;
+        }
+    }
+    pub fn rule(&mut self, x: usize, y: usize, width: usize, ink: Ink) {
+        self.text(x, y, &"─".repeat(width.min(self.w)), ink);
+    }
+    pub fn wrap(
+        &mut self,
+        x: usize,
+        mut y: usize,
+        w: usize,
+        limit: usize,
+        s: &str,
+        ink: Ink,
+    ) -> usize {
+        if w == 0 {
+            return y;
+        }
+        let s = clean(s, 512);
+        let mut line = String::new();
+        let mut len = 0;
+        for word in s.split_whitespace() {
+            let n = word.chars().count();
+            if len > 0 && len + 1 + n > w {
+                if y >= limit {
+                    return y;
+                }
+                self.text_in(x, y, &line, ink, w);
+                y += 1;
+                line.clear();
+                len = 0;
+            }
+            if len > 0 {
+                line.push(' ');
+                len += 1;
+            }
+            for ch in word.chars() {
+                if len == w {
+                    if y >= limit {
+                        return y;
+                    }
+                    self.text_in(x, y, &line, ink, w);
+                    y += 1;
+                    line.clear();
+                    len = 0;
+                }
+                line.push(ch);
+                len += 1;
+            }
+        }
+        if len > 0 && y < limit {
+            self.text_in(x, y, &line, ink, w);
+            y += 1;
+        }
+        y
+    }
+    pub fn paint(&self, out: &mut impl Write, old: Option<&Screen>) -> io::Result<()> {
+        let old = old.filter(|s| s.w == self.w && s.h == self.h);
+        if old.is_none() {
+            queue!(out, ResetColor, Clear(ClearType::All))?;
+        }
+        for (y, row) in self.rows.iter().enumerate() {
+            if old.is_some_and(|s| s.rows[y] == *row) {
+                continue;
+            }
+            let end = row.iter().rposition(|p| p.ch != ' ').map_or(0, |i| i + 1);
+            queue!(
+                out,
+                MoveTo(0, y as u16),
+                ResetColor,
+                Clear(ClearType::UntilNewLine)
+            )?;
+            let mut i = 0;
+            while i < end {
+                let ink = row[i].ink;
+                let mut run = String::new();
+                while i < end && row[i].ink == ink {
+                    run.push(row[i].ch);
+                    i += 1;
+                }
+                queue!(out, SetForegroundColor(color(ink)), Print(run))?;
+            }
+        }
+        out.flush()
+    }
+}

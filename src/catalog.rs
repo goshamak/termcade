@@ -16,6 +16,11 @@ pub struct Cartridge {
 impl Cartridge {
     pub fn start(&self) -> mlua::Result<Game> {
         let game = Game::load(&self.path.to_string_lossy(), &self.source)?;
+        if game.info != self.info {
+            return Err(mlua::Error::runtime(
+                "cartridge metadata changed between discovery and launch; keep the descriptor constant",
+            ));
+        }
         game.start()?;
         Ok(game)
     }
@@ -103,7 +108,11 @@ impl Catalog {
                         path.display(),
                         cart.info.id
                     )),
-                    Err(e) => result.issues.push(format!("{}: {e}", path.display())),
+                    Err(e) => result.issues.push(format!(
+                        "{}: {}",
+                        path.display(),
+                        e.chars().take(1024).collect::<String>()
+                    )),
                 }
             }
         }
