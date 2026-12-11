@@ -2,7 +2,7 @@ use crate::{
     app::{App, Page, Session},
     screen::{Screen, clean},
 };
-use termcade::engine::Ink::*;
+use termcade::engine::{Ink::*, TileBackground};
 
 fn cols(text: &str) -> usize {
     text.chars().count()
@@ -188,6 +188,10 @@ fn game(s: &mut Screen, session: &Session, size: (u16, u16)) {
         s.text(1, s.h - 1, "Esc: library", Muted);
         return;
     }
+    if info.id == "chess" && info.width == 18 && info.height == 10 {
+        chess(s, session);
+        return;
+    }
     let bw = info.width * 2;
     let bh = info.height;
     let side = s.w >= bw + 29;
@@ -259,5 +263,141 @@ fn game(s: &mut Screen, session: &Session, size: (u16, u16)) {
     } else {
         // At default 80x24 this renders the entire score line even for a wide board.
         s.text(0, y + bh + 3, &clean(&frame.status, 220), Green);
+    }
+}
+
+// Chess is logical 8×8 regardless of the viewport. Terminal character
+// cells are usually about twice as tall as they are wide.
+fn chess(s: &mut Screen, session: &Session) {
+    let frame = &session.frame;
+    let tiles = &session.game.info.tiles;
+    let bottom_lines = if s.h >= 19 { 3 } else { 2 };
+    let measure = |sidebar: usize, footer: usize| {
+        let limit = (s.w - 6 - sidebar) / 8;
+        let rows = ((s.h - 5 - footer) / 8).min((limit / 2).max(1));
+        ((2 * rows).max(4).min(limit), rows)
+    };
+    let wide = measure(0, bottom_lines);
+    let sidebar = (s.w >= 70 && s.h >= 17).then(|| measure(30, 0));
+    // Keep the side panel only when it does not shrink the board.
+    let side = sidebar.is_some_and(|candidate| candidate.1 >= wide.1);
+    let (cols, rows) = if side { sidebar.unwrap_or(wide) } else { wide };
+    let footer = if side { 0 } else { bottom_lines };
+    let board_w = 8 * cols + 6;
+    let board_h = 8 * rows + 5;
+    let total_w = board_w + if side { 30 } else { 0 };
+    let x = (s.w - total_w) / 2;
+    let y = (s.h - board_h - footer) / 2;
+    let left = x + 3;
+    let top = y + 3;
+
+    let caption = if frame.finished {
+        "Chess  /  FINISHED"
+    } else if session.paused {
+        "Chess  /  PAUSED"
+    } else {
+        "Chess"
+    };
+    s.text(x, y, caption, Cyan);
+    if !side {
+        s.text(s.w.saturating_sub(15), y, "R new  Esc menu", Muted);
+    }
+
+    for (yy, l, rr) in [(y + 1, "┌", "┐"), (y + board_h - 1, "└", "┘")] {
+        s.text(x, yy, l, Muted);
+        s.rule(x + 1, yy, board_w - 2, Muted);
+        s.text(x + board_w - 1, yy, rr, Muted);
+    }
+    for yy in y + 2..y + board_h - 1 {
+        s.text(x, yy, "│", Muted);
+        s.text(x + board_w - 1, yy, "│", Muted);
+    }
+
+    let mid_x = (cols - 1) / 2;
+    let mid_y = (rows - 1) / 2;
+    for file in 0..8 {
+        for (row, yy) in [(0, y + 2), (9, top + 8 * rows)] {
+            if let Some(tile) = tiles.get(&frame.rows[row][2 + 2 * file]) {
+                let ch = char::from(tile.glyph[0]);
+                s.panel(left + file * cols, yy, cols, Some((mid_x, ch)), Muted, None);
+            }
+        }
+    }
+    for rank in 0..8 {
+        let rank_row = &frame.rows[rank + 1];
+        let yy = top + rank * rows;
+        let rank_label = char::from(rank_row[0]).to_string();
+        s.text(x + 1, yy + mid_y, &rank_label, Muted);
+        s.text(left + 8 * cols + 1, yy + mid_y, &rank_label, Muted);
+        for file in 0..8 {
+            let xx = left + file * cols;
+            let mark = rank_row[1 + 2 * file];
+            let tile = tiles.get(&rank_row[2 + 2 * file]);
+            let (mut symbol, mut ink, mut bg) = tile.map_or((' ', Paper, None), |tile| {
+                (
+                    tile.face.unwrap_or(char::from(tile.glyph[0])),
+                    tile.ink,
+                    tile.background,
+                )
+            });
+            if let Some(accent) = tiles.get(&mark)
+                && matches!(
+                    accent.background,
+                    Some(
+                        TileBackground::Cursor
+                            | TileBackground::Selected
+                            | TileBackground::Target
+                            | TileBackground::Last
+                            | TileBackground::Check
+                    )
+                )
+            {
+                bg = accent.background;
+                if symbol == ' ' && matches!(mark, b'+' | b'>' | b'=') {
+                    symbol = if mark == b'+' { '·' } else { '›' };
+                    ink = accent.ink;
+                }
+            }
+            for dy in 0..rows {
+                s.panel(
+                    xx,
+                    yy + dy,
+                    cols,
+                    (dy == mid_y).then_some((mid_x, symbol)),
+                    ink,
+                    bg,
+                );
+            }
+        }
+    }
+
+    if side {
+        let sx = x + board_w + 2;
+        let sw = s.w.saturating_sub(sx + 1);
+        let mut sy = y + 2;
+        for (heading, value, ink) in [
+            ("STATUS", frame.status.as_str(), Green),
+            ("CONTROLS", session.game.info.controls.as_str(), Paper),
+            (
+                "ARCADE",
+                "P: pause / resume   R: restart   Esc: library",
+                Muted,
+            ),
+        ] {
+            if sy + 1 >= s.h {
+                break;
+            }
+            s.text(sx, sy, heading, Cyan);
+            sy = s.wrap(sx, sy + 1, sw, s.h, value, ink) + 1;
+        }
+    } else {
+        s.wrap(
+            x,
+            y + board_h,
+            s.w.saturating_sub(x),
+            y + board_h + footer,
+            &frame.status,
+            Green,
+        );
     }
 }

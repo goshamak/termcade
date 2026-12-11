@@ -117,6 +117,28 @@ impl Screen {
             }
         }
     }
+    pub fn panel(
+        &mut self,
+        x: usize,
+        y: usize,
+        width: usize,
+        face: Option<(usize, char)>,
+        ink: Ink,
+        background: Option<TileBackground>,
+    ) {
+        if let Some(row) = self.rows.get_mut(y) {
+            for (i, p) in row.iter_mut().skip(x).take(width).enumerate() {
+                let ch = face
+                    .filter(|(at, ch)| i == *at && ch.width() == Some(1))
+                    .map_or(' ', |(_, ch)| ch);
+                *p = Pixel {
+                    ch,
+                    ink,
+                    background,
+                };
+            }
+        }
+    }
     pub fn rule(&mut self, x: usize, y: usize, width: usize, ink: Ink) {
         self.text(x, y, &"─".repeat(width.min(self.w)), ink);
     }

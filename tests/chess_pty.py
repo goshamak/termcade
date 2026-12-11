@@ -71,6 +71,7 @@ def orientation(term, files):
 
 def game(binary, cwd):
     with Terminal(binary, cwd, "--game", "chess") as term:
+        term.resize(32, 110)
         status(term, r"Choose a side:\s*\[White\]\s*/\s*Black\s*/\s*Random")
         term.send([ENTER])
         status(term, r"White to move.*You:\s*White")
@@ -122,12 +123,43 @@ def hot_drop(binary, cwd):
         term.expect(r"Rescanned:\s*3 ready", term.send([F5]))
         term.expect(r"\bChess\b")
         select_game(term, "Chess")
+        term.resize(32, 110)
         term.send([ENTER])
         status(term, CHOOSE)
         term.send([ENTER])
         status(term, r"White to move.*You:\s*White")
         term.exit(b"\x03")
     print("PASS: portable copied binary loads newly copied chess.lua from sibling games/ after F5")
+
+
+def responsive(binary, cwd):
+    def board(term):
+        term.settle()
+        lines = screen(term.data).splitlines()
+        border = next(line for line in lines if "┌" in line and "┐" in line)
+        bottom = next(line for line in lines if "└" in line and "┘" in line)
+        assert set("♔♕♖♗♘♙♚♛♜♝♞♟") <= set("\n".join(lines))
+        return border.count("─"), lines.index(bottom) - lines.index(border)
+
+    with Terminal(binary, cwd, "--game", "chess") as term:
+        term.expect(CHOOSE)
+        term.send([ENTER])
+        term.expect("White to move")
+        term.resize(15, 39)
+        small = board(term)
+        term.resize(45, 122)
+        wide = board(term)
+        assert small == (36, 11), small
+        assert wide[0] > small[0] and wide[1] > small[1], (small, wide)
+        term.resize(27, 62)
+        middle = board(term)
+        assert small[0] <= middle[0] < wide[0] and small[1] < middle[1] < wide[1], (small, middle, wide)
+        term.resize(15, 39)
+        assert board(term) == small
+        term.resize(32, 110)
+        status(term, r"White to move.*You:\s*White.*Cursor e2")
+        term.exit(b"\x03")
+    print("PASS: live Chess resize grows both dimensions and preserves the same game")
 
 
 def main():
@@ -137,6 +169,7 @@ def main():
         cwd = Path(tmp)
         listing(binary, cwd)
         game(binary, cwd)
+        responsive(binary, cwd)
         hot_drop(binary, cwd)
 
 
