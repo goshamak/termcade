@@ -17,18 +17,48 @@ fn header(s: &mut Screen, title: &str) {
     s.rule(1, 1, s.w.saturating_sub(2), Muted);
     s.text(2, 3, title, Amber);
 }
+const HELP_HINT: &str = "? help";
+fn help_hint(s: &mut Screen) {
+    if let Some(y) = s.h.checked_sub(1) {
+        s.text(s.w.saturating_sub(HELP_HINT.len()), y, HELP_HINT, Muted);
+    }
+}
+fn footer_caption_width(s: &Screen) -> usize {
+    s.w.saturating_sub(HELP_HINT.len() + 1)
+}
+fn game_caption(s: &mut Screen, x: usize, y: usize, caption: &str) {
+    let right = if y + 1 == s.h {
+        footer_caption_width(s)
+    } else {
+        s.w
+    };
+    s.text_in(x, y, caption, Cyan, right.saturating_sub(x));
+}
 pub fn render(app: &App, size: (u16, u16)) -> Screen {
     let mut s = Screen::new(size.0, size.1);
+    if let Page::Play(session) = &app.page
+        && let Some(scroll) = session.help_scroll
+    {
+        let info = &session.game.info;
+        crate::help::render(&mut s, &info.title, &info.controls, scroll);
+        return s;
+    }
     let fits_playfield = matches!(&app.page, Page::Play(session)
         if session.frame.playfield.is_some() && session.fits(size));
     if (s.w < 16 && !fits_playfield) || s.h < 7 || (matches!(app.page, Page::Library) && s.h < 9) {
         s.text(0, 0, "TERMCADE", Cyan);
         s.text(0, 1, "Enlarge terminal", Amber);
+        if matches!(app.page, Page::Play(_)) {
+            help_hint(&mut s);
+        }
         return s;
     }
     match &app.page {
         Page::Library => library(&mut s, app),
-        Page::Play(session) => game(&mut s, session, size),
+        Page::Play(session) => {
+            game(&mut s, session, size);
+            help_hint(&mut s);
+        }
         Page::Issues(index) => {
             header(&mut s, "CARTRIDGE DIAGNOSTICS");
             if let Some(issue) = app.catalog.issues.get(*index) {
@@ -188,7 +218,6 @@ fn game(s: &mut Screen, session: &Session, size: (u16, u16)) {
             ),
             Amber,
         );
-        s.text(1, s.h - 1, "Esc: library", Muted);
         return;
     };
     // Eight ranks, five lines of border/header and a two-line footer need
@@ -203,26 +232,32 @@ fn game(s: &mut Screen, session: &Session, size: (u16, u16)) {
     let total = if side { (bw + 2 + 34).min(s.w) } else { bw + 2 };
     let x = (s.w - total) / 2;
     let y = (s.h - (bh + 4)) / 2;
+    // At the minimum height move the caption into the help line rather than
+    // using that line for status. All board rows and status still fit.
+    let tight = s.h == bh + 4;
+    let top = if tight { 0 } else { y + 1 };
     let coordinates =
         |column: usize, row: usize| format!("{}{}", char::from(b'A' + column as u8), row + 1);
     let caption = if board.cropped {
-        format!(
-            "{}  {}-{}",
-            info.title,
+        let range = format!(
+            "{}-{}",
             coordinates(board.first_column, board.first_row),
             coordinates(
                 board.first_column + board.width - 1,
                 board.first_row + board.height - 1
             )
-        )
+        );
+        let full = format!("{}  {range}", info.title);
+        if tight && cols(&full) > footer_caption_width(s) {
+            range
+        } else {
+            full
+        }
     } else {
         info.title.clone()
     };
-    s.text(x, y, &caption, Cyan);
-    let controls = "P pause  R restart  Esc library";
-    if !side && cols(&caption) + cols(controls) + 2 <= s.w.saturating_sub(x) {
-        s.text(x + cols(&caption) + 2, y, controls, Muted);
-    }
+    let (cx, cy) = if tight { (0, s.h - 1) } else { (x, y) };
+    game_caption(s, cx, cy, &caption);
     let mode = if frame.finished {
         "FINISHED"
     } else if session.paused {
@@ -230,9 +265,9 @@ fn game(s: &mut Screen, session: &Session, size: (u16, u16)) {
     } else {
         ""
     };
-    s.text(x, y + 1, "┌", Muted);
-    s.rule(x + 1, y + 1, bw, Muted);
-    s.text(x + bw + 1, y + 1, "┐", Muted);
+    s.text(x, top, "┌", Muted);
+    s.rule(x + 1, top, bw, Muted);
+    s.text(x + bw + 1, top, "┐", Muted);
     for (j, row) in board
         .rows
         .iter()
@@ -240,7 +275,7 @@ fn game(s: &mut Screen, session: &Session, size: (u16, u16)) {
         .take(board.height)
         .enumerate()
     {
-        let yy = y + 2 + j;
+        let yy = top + 1 + j;
         s.text(x, yy, "│", Muted);
         s.text(x + bw + 1, yy, "│", Muted);
         for (i, c) in row
@@ -261,36 +296,23 @@ fn game(s: &mut Screen, session: &Session, size: (u16, u16)) {
             }
         }
     }
-    s.text(x, y + bh + 2, "└", Muted);
-    s.rule(x + 1, y + bh + 2, bw, Muted);
-    s.text(x + bw + 1, y + bh + 2, "┘", Muted);
+    let bottom = top + bh + 1;
+    s.text(x, bottom, "└", Muted);
+    s.rule(x + 1, bottom, bw, Muted);
+    s.text(x + bw + 1, bottom, "┘", Muted);
     if !mode.is_empty() {
         let overlay = format!(" {mode} ");
         let offset = bw.saturating_sub(cols(&overlay)) / 2;
-        s.text_in(x + 1 + offset, y + 2 + bh / 2, &overlay, Amber, bw);
+        s.text_in(x + 1 + offset, top + 1 + bh / 2, &overlay, Amber, bw);
     }
     // Status uses the whole available width when no sidebar fits.
     if side {
         let sx = x + bw + 4;
         let sw = s.w.saturating_sub(sx + 1);
-        let mut sy = y + 2;
-        for (heading, value, ink) in [
-            ("STATUS", frame.status.as_str(), Green),
-            ("CONTROLS", info.controls.as_str(), Paper),
-            (
-                "ARCADE",
-                "P: pause / resume   R: restart   Esc: library",
-                Muted,
-            ),
-        ] {
-            if sy + 1 >= s.h {
-                break;
-            }
-            s.text(sx, sy, heading, Cyan);
-            sy = s.wrap(sx, sy + 1, sw, s.h, value, ink) + 1;
-        }
+        s.text(sx, top + 1, "STATUS", Cyan);
+        s.wrap(sx, top + 2, sw, s.h - 1, &frame.status, Green);
         if !mode.is_empty() {
-            s.text(x, y + bh + 3, mode, Amber);
+            s.text(x, bottom + 1, mode, Amber);
         }
     } else {
         // The 14-row fallback has only one line for status. Keep both picker
@@ -308,7 +330,7 @@ fn game(s: &mut Screen, session: &Session, size: (u16, u16)) {
             .as_deref()
             .or(compact_setup)
             .unwrap_or(&frame.status);
-        s.text(0, y + bh + 3, &clean(status, 220), Green);
+        s.text(0, bottom + 1, &clean(status, 220), Green);
     }
 }
 
@@ -341,8 +363,11 @@ fn chess(s: &mut Screen, session: &Session) {
     let total_w = board_w + if side { 30 } else { 0 };
     let x = (s.w - total_w) / 2;
     let y = (s.h - board_h - footer) / 2;
+    let tight = s.h == board_h + footer;
+    let top_border = if tight { 0 } else { y + 1 };
+    let bottom = top_border + board_h - 2;
     let left = x + 3;
-    let top = y + 3;
+    let top = top_border + 2;
 
     let caption = if frame.finished {
         "Chess  /  FINISHED"
@@ -357,17 +382,15 @@ fn chess(s: &mut Screen, session: &Session) {
     } else {
         "Chess"
     };
-    s.text(x, y, caption, Cyan);
-    if !side {
-        s.text(s.w.saturating_sub(15), y, "R new  Esc menu", Muted);
-    }
+    let (cx, cy) = if tight { (0, s.h - 1) } else { (x, y) };
+    game_caption(s, cx, cy, caption);
 
-    for (yy, l, rr) in [(y + 1, "┌", "┐"), (y + board_h - 1, "└", "┘")] {
+    for (yy, l, rr) in [(top_border, "┌", "┐"), (bottom, "└", "┘")] {
         s.text(x, yy, l, Muted);
         s.rule(x + 1, yy, board_w - 2, Muted);
         s.text(x + board_w - 1, yy, rr, Muted);
     }
-    for yy in y + 2..y + board_h - 1 {
+    for yy in top_border + 1..bottom {
         s.text(x, yy, "│", Muted);
         s.text(x + board_w - 1, yy, "│", Muted);
     }
@@ -375,7 +398,7 @@ fn chess(s: &mut Screen, session: &Session) {
     let mid_x = (cols - 1) / 2;
     let mid_y = (rows - 1) / 2;
     for file in 0..8 {
-        for (row, yy) in [(0, y + 2), (9, top + 8 * rows)] {
+        for (row, yy) in [(0, top_border + 1), (9, top + 8 * rows)] {
             if let Some(tile) = tiles.get(&frame.rows[row][2 + 2 * file]) {
                 let ch = char::from(tile.glyph[0]);
                 s.panel(left + file * cols, yy, cols, Some((mid_x, ch)), Muted, None);
@@ -437,28 +460,14 @@ fn chess(s: &mut Screen, session: &Session) {
     if side {
         let sx = x + board_w + 2;
         let sw = s.w.saturating_sub(sx + 1);
-        let mut sy = y + 2;
-        for (heading, value, ink) in [
-            ("STATUS", frame.status.as_str(), Green),
-            ("CONTROLS", session.game.info.controls.as_str(), Paper),
-            (
-                "ARCADE",
-                "P: pause / resume   R: restart   Esc: library",
-                Muted,
-            ),
-        ] {
-            if sy + 1 >= s.h {
-                break;
-            }
-            s.text(sx, sy, heading, Cyan);
-            sy = s.wrap(sx, sy + 1, sw, s.h, value, ink) + 1;
-        }
+        s.text(sx, top_border + 1, "STATUS", Cyan);
+        s.wrap(sx, top_border + 2, sw, s.h - 1, &frame.status, Green);
     } else {
         s.wrap(
             x,
-            y + board_h,
+            bottom + 1,
             s.w.saturating_sub(x),
-            y + board_h + footer,
+            bottom + 1 + footer,
             &frame.status,
             Green,
         );

@@ -1,5 +1,6 @@
 mod app;
 mod chess_art;
+mod help;
 mod screen;
 mod shutdown;
 mod view;
@@ -30,7 +31,7 @@ const HELP: &str = "Termcade • terminal arcade with Lua cartridges
   termcade --help                Show this help
 
 Library: Up/Down, Enter, F5 rescan, I issues, Q quit
-In game: P pause, R restart, Esc library, Ctrl+C quit";
+In game: ? controls, P pause, R restart, Esc library, Ctrl+C quit";
 
 #[derive(Default)]
 struct Options {

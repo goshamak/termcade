@@ -15,6 +15,7 @@ pub struct Session {
     pub game: Game,
     pub frame: Frame,
     pub paused: bool,
+    pub help_scroll: Option<usize>,
 }
 pub struct App {
     pub catalog: Catalog,
@@ -56,6 +57,7 @@ impl App {
                 game,
                 frame,
                 paused: false,
+                help_scroll: None,
             })
         };
         self.page = match start() {
@@ -123,41 +125,47 @@ impl App {
                 KeyCode::Char('r') => self.play(),
                 _ => {}
             },
-            Page::Play(s) => match k.code {
-                KeyCode::Esc => self.page = Page::Library,
-                KeyCode::Char('r') => self.play(),
-                KeyCode::Char('p') if !s.frame.finished && k.kind != KeyEventKind::Repeat => {
-                    s.paused = !s.paused
+            Page::Play(s) => {
+                if s.handle_help(k, size) {
+                    return;
                 }
-                _ if !s.paused && !s.frame.finished && s.fits(size) => {
-                    let name = match k.code {
-                        KeyCode::Left => "left".into(),
-                        KeyCode::Right => "right".into(),
-                        KeyCode::Up => "up".into(),
-                        KeyCode::Down => "down".into(),
-                        KeyCode::Char(' ') => "space".into(),
-                        KeyCode::Enter => "enter".into(),
-                        KeyCode::Char(c) if c.is_ascii_graphic() && k.modifiers.is_empty() => {
-                            c.to_ascii_lowercase().to_string()
-                        }
-                        _ => return,
-                    };
-                    match s.game.key(&name).and_then(|()| s.game.frame()) {
-                        Ok(f) => {
-                            remember_applied(&mut self.chess_style, &f);
-                            s.frame = f;
-                        }
-                        Err(e) => self.page = Page::Failed(e.to_string()),
+                match k.code {
+                    KeyCode::Esc => self.page = Page::Library,
+                    KeyCode::Char('r') => self.play(),
+                    KeyCode::Char('p') if !s.frame.finished && k.kind != KeyEventKind::Repeat => {
+                        s.paused = !s.paused
                     }
+                    _ if !s.paused && !s.frame.finished && s.fits(size) => {
+                        let name = match k.code {
+                            KeyCode::Left => "left".into(),
+                            KeyCode::Right => "right".into(),
+                            KeyCode::Up => "up".into(),
+                            KeyCode::Down => "down".into(),
+                            KeyCode::Char(' ') => "space".into(),
+                            KeyCode::Enter => "enter".into(),
+                            KeyCode::Char(c) if c.is_ascii_graphic() && k.modifiers.is_empty() => {
+                                c.to_ascii_lowercase().to_string()
+                            }
+                            _ => return,
+                        };
+                        match s.game.key(&name).and_then(|()| s.game.frame()) {
+                            Ok(f) => {
+                                remember_applied(&mut self.chess_style, &f);
+                                s.frame = f;
+                            }
+                            Err(e) => self.page = Page::Failed(e.to_string()),
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
-            },
+            }
         }
     }
     pub fn tick(&mut self, dt: f64, size: (u16, u16)) {
         if let Page::Play(s) = &mut self.page
             && !s.paused
             && !s.frame.finished
+            && s.help_scroll.is_none()
             && s.fits(size)
         {
             match s.game.tick(dt).and_then(|()| s.game.frame()) {
@@ -180,6 +188,35 @@ pub struct BoardView<'a> {
 }
 
 impl Session {
+    fn handle_help(&mut self, key: KeyEvent, size: (u16, u16)) -> bool {
+        if key.code == KeyCode::Char('?') && (key.modifiers - KeyModifiers::SHIFT).is_empty() {
+            if key.kind == KeyEventKind::Press {
+                self.help_scroll = self.help_scroll.is_none().then_some(0);
+            }
+            return true;
+        }
+        let Some(scroll) = &mut self.help_scroll else {
+            return false;
+        };
+        if key.code == KeyCode::Esc {
+            self.help_scroll = None;
+            return true;
+        }
+        let limit = crate::help::max_scroll(size, &self.game.info.controls);
+        let current = (*scroll).min(limit);
+        let page = usize::from(size.1).saturating_sub(4).max(1);
+        match key.code {
+            KeyCode::Up | KeyCode::Char('k') => *scroll = current.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => *scroll = (current + 1).min(limit),
+            KeyCode::PageUp => *scroll = current.saturating_sub(page),
+            KeyCode::PageDown => *scroll = (current + page).min(limit),
+            KeyCode::Home => *scroll = 0,
+            KeyCode::End => *scroll = limit,
+            _ => {}
+        }
+        true
+    }
+
     pub fn minimum(&self) -> (usize, usize) {
         if self.frame.playfield.is_some() {
             // The logical minefield pans when needed; even the largest one
@@ -235,7 +272,7 @@ mod tests {
     use super::*;
     use termcade::engine::ChessStyleFrame;
 
-    fn new_chess() -> App {
+    fn new_game(id: &str) -> App {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("games");
         let catalog = Catalog::discover(&[dir]);
         let mut app = App::new(catalog, vec![]);
@@ -243,10 +280,19 @@ mod tests {
             .catalog
             .games
             .iter()
-            .position(|cart| cart.info.id == "chess")
+            .position(|cart| cart.info.id == id)
             .unwrap();
         app.play();
         app
+    }
+    fn new_chess() -> App {
+        new_game("chess")
+    }
+    fn session(app: &App) -> &Session {
+        match &app.page {
+            Page::Play(session) => session,
+            _ => panic!("expected to be inside a game"),
+        }
     }
 
     fn action(app: &mut App, code: KeyCode) {
@@ -254,15 +300,67 @@ mod tests {
     }
 
     fn style(app: &App) -> ChessStyleFrame {
-        match &app.page {
-            Page::Play(session) => session.frame.chess_style.unwrap(),
-            _ => panic!("expected to be inside Chess"),
-        }
+        session(app).frame.chess_style.unwrap()
     }
 
     fn pick(app: &mut App) {
         action(app, KeyCode::Left);
         action(app, KeyCode::Enter);
+    }
+
+    #[test]
+    fn help_blocks_ticks_and_keys_without_restarting_the_game() {
+        let mut app = new_game("prism-break");
+        action(&mut app, KeyCode::Char(' '));
+        let flight = &session(&app).frame;
+        assert!(!flight.status.contains("Space: serve"));
+        let (rows, status) = (flight.rows.clone(), flight.status.clone());
+        app.key(
+            KeyEvent::new(KeyCode::Char('?'), KeyModifiers::SHIFT),
+            (80, 24),
+        );
+        assert_eq!(session(&app).help_scroll, Some(0));
+        for key in [KeyCode::Left, KeyCode::Char('r'), KeyCode::Char('p')] {
+            action(&mut app, key);
+        }
+        app.key(
+            KeyEvent::new_with_kind(
+                KeyCode::Char('?'),
+                KeyModifiers::SHIFT,
+                KeyEventKind::Repeat,
+            ),
+            (80, 24),
+        );
+        for _ in 0..20 {
+            app.tick(0.1, (80, 24));
+        }
+        assert_eq!(session(&app).help_scroll, Some(0));
+        assert_eq!(session(&app).frame.rows, rows);
+        assert_eq!(session(&app).frame.status, status);
+        assert!(!session(&app).paused);
+        action(&mut app, KeyCode::Esc);
+        assert!(session(&app).help_scroll.is_none());
+        app.tick(0.1, (80, 24));
+        app.tick(0.1, (80, 24));
+        assert_ne!(session(&app).frame.rows, rows);
+    }
+
+    #[test]
+    fn help_preserves_manual_pause_and_is_scrollable_while_board_is_held() {
+        let mut app = new_chess();
+        action(&mut app, KeyCode::Char('p'));
+        action(&mut app, KeyCode::Char('?'));
+        let size = (15, 10);
+        app.key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE), size);
+        assert!(session(&app).help_scroll.is_some_and(|scroll| scroll > 0));
+        app.key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE), size);
+        assert_eq!(session(&app).help_scroll, Some(0));
+        action(&mut app, KeyCode::Char('p'));
+        action(&mut app, KeyCode::Char('?'));
+        assert!(session(&app).help_scroll.is_none());
+        assert!(session(&app).paused);
+        action(&mut app, KeyCode::Esc);
+        assert!(matches!(&app.page, Page::Library));
     }
 
     #[test]
