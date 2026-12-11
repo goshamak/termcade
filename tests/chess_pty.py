@@ -77,7 +77,7 @@ def game(binary, cwd):
         status(term, r"White to move.*You:\s*White")
         orientation(term, "abcdefgh")
         rendered = screen(term.data)
-        assert set("♔♕♖♗♘♙♚♛♜♝♞♟") <= set(rendered), rendered
+        assert sum("\u2801" <= ch <= "\u28ff" for ch in rendered) > 64, rendered
         assert b"38;5;81m" in term.data, "missing contrasting dark-piece ink"
         assert b"48;5;239m" in term.data and b"48;5;235m" in term.data, "missing checkerboard colors"
         assert b"48;5;24m" in term.data, "missing cursor highlight"
@@ -138,8 +138,10 @@ def responsive(binary, cwd):
         lines = screen(term.data).splitlines()
         border = next(line for line in lines if "┌" in line and "┐" in line)
         bottom = next(line for line in lines if "└" in line and "┘" in line)
-        assert set("♔♕♖♗♘♙♚♛♜♝♞♟") <= set("\n".join(lines))
-        return border.count("─"), lines.index(bottom) - lines.index(border)
+        chars = "".join(lines)
+        dots = sum("\u2801" <= ch <= "\u28ff" for ch in chars)
+        icons = sum("♔" <= ch <= "♟" for ch in chars)
+        return border.count("─"), lines.index(bottom) - lines.index(border), dots, icons
 
     with Terminal(binary, cwd, "--game", "chess") as term:
         term.expect(CHOOSE)
@@ -149,17 +151,18 @@ def responsive(binary, cwd):
         small = board(term)
         term.resize(45, 122)
         wide = board(term)
-        assert small == (36, 11), small
+        assert small == (36, 11, 0, 32), small
         assert wide[0] > small[0] and wide[1] > small[1], (small, wide)
         term.resize(27, 62)
         middle = board(term)
         assert small[0] <= middle[0] < wide[0] and small[1] < middle[1] < wide[1], (small, middle, wide)
+        assert 32 < middle[2] < wide[2] and middle[3] == wide[3] == 0, (middle, wide)
         term.resize(15, 39)
         assert board(term) == small
         term.resize(32, 110)
         status(term, r"White to move.*You:\s*White.*Cursor e2")
         term.exit(b"\x03")
-    print("PASS: live Chess resize grows both dimensions and preserves the same game")
+    print("PASS: live Chess resize grows board and piece artwork, preserving the same game")
 
 
 def main():

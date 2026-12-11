@@ -139,6 +139,15 @@ impl Screen {
             }
         }
     }
+    pub fn panel_art(&mut self, x: usize, y: usize, art: &str) {
+        if let Some(row) = self.rows.get_mut(y) {
+            for (p, ch) in row.iter_mut().skip(x).zip(art.chars()) {
+                if matches!(ch, '\u{2801}'..='\u{28ff}') {
+                    p.ch = ch;
+                }
+            }
+        }
+    }
     pub fn rule(&mut self, x: usize, y: usize, width: usize, ink: Ink) {
         self.text(x, y, &"─".repeat(width.min(self.w)), ink);
     }

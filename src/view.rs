@@ -358,15 +358,19 @@ fn chess(s: &mut Screen, session: &Session) {
                     ink = accent.ink;
                 }
             }
+            let art = crate::chess_art::sprite(symbol, cols, rows);
             for dy in 0..rows {
                 s.panel(
                     xx,
                     yy + dy,
                     cols,
-                    (dy == mid_y).then_some((mid_x, symbol)),
+                    (art.is_none() && dy == mid_y).then_some((mid_x, symbol)),
                     ink,
                     bg,
                 );
+                if let Some(lines) = &art {
+                    s.panel_art(xx, yy + dy, &lines[dy]);
+                }
             }
         }
     }

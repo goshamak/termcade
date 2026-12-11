@@ -1,4 +1,5 @@
 mod app;
+mod chess_art;
 mod screen;
 mod shutdown;
 mod view;
