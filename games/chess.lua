@@ -456,8 +456,10 @@ do
     left={-1,0}, right={1,0}, up={0,1}, down={0,-1},
   }
 
+  local vim_motion = {h="left",j="down",k="up",l="right"}
+
   local function key(k)
-    local vector = vectors[k]
+    local vector = vectors[vim_motion[k] or k]
     if phase == "setup" then
       if vector then
         local inc = (vector[1] > 0 or vector[2] < 0) and 1 or -1
@@ -593,10 +595,10 @@ do
     local status
     if phase == "setup" then
       status = "Choose a side: " .. choice_line(side_choices,side_index)
-        .. " | Arrows choose, Enter starts"
+        .. " | Arrows/HJKL choose, Enter starts"
     elseif promotion then
       status = "Choose promotion: [" .. promotion_choices[promotion.choice] .. "]"
-        .. " | Arrows / Enter or 1Q 2R 3B 4N | X cancel"
+        .. " | Arrows/HJKL + Enter or 1Q 2R 3B 4N | X cancel"
     else
       local parts = {conclusion or (names[pos.turn] .. " to move")}
       if checked and not conclusion then parts[#parts+1] = "Check" end
@@ -618,7 +620,7 @@ do
   return {
     api=1, id="chess", title="Chess",
     summary="Play local computer chess as White, Black, or a randomly chosen side.",
-    controls="Arrows + Enter: move/select | X: clear | D: claim draw | Promotion: arrows and Enter (or 1-4)",
+    controls="Arrows or HJKL + Enter: move/select | X: clear | D: claim draw | Promotion: arrows/HJKL + Enter (or 1-4)",
     width=width,height=height,tiles=tiles,
     init=init,key=key,tick=tick,draw=draw,
     _rules=Chess, -- Exposed to repository tests; ignored by the Termcade host.

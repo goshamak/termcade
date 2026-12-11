@@ -91,7 +91,7 @@ fn player_can_choose_a_knight_promotion() {
     let frame = game.frame().unwrap();
     assert!(!frame.finished);
     assert!(frame.status.contains("Choose promotion: [Queen]"));
-    game.key("left").unwrap();
+    game.key("h").unwrap();
     assert!(
         game.frame()
             .unwrap()

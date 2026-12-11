@@ -81,16 +81,23 @@ def game(binary, cwd):
         assert b"38;5;81m" in term.data, "missing contrasting dark-piece ink"
         assert b"48;5;239m" in term.data and b"48;5;235m" in term.data, "missing checkerboard colors"
         assert b"48;5;24m" in term.data, "missing cursor highlight"
-        term.send([ENTER, UP, UP, ENTER])
+        for key, square in [(b"h", "d2"), (b"l", "e2"), (b"k", "e3"), (b"j", "e2")]:
+            term.send([key])
+            status(term, rf"Cursor {square}")
+        term.send([ENTER, b"k", b"k", ENTER])
         status(term, r"White to move.*You played e2-e4.*Computer played [a-h][1-8]-[a-h][1-8]")
         term.send([b"r"])
         status(term, r"Choose a side:\s*\[White\]")
 
-        term.send([RIGHT])
+        term.send([b"l"])
         status(term, r"Choose a side:\s*White\s*/\s*\[Black\]\s*/\s*Random")
         term.send([ENTER])
         status(term, r"Black to move.*You:\s*Black.*Computer played [a-h][1-8]-[a-h][1-8]")
         orientation(term, "hgfedcba")
+        term.send([b"h"])
+        status(term, r"Cursor f7")
+        term.send([b"l"])
+        status(term, r"Cursor e7")
         term.send([ENTER, UP, UP, ENTER])
         status(term, r"Black to move.*You played e7-e5.*Computer played [a-h][1-8]-[a-h][1-8]")
         term.expect(r"CARTRIDGE LIBRARY", term.send([ESC]))
