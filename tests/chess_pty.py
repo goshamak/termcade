@@ -11,9 +11,9 @@ import tempfile
 import time
 
 sys.dont_write_bytecode = True
-from pty_smoke import ENTER, ESC, F5, RIGHT, ROOT, UP, Terminal, screen, select_game
+from pty_smoke import CSI, ENTER, ESC, F5, RIGHT, ROOT, UP, Terminal, screen, select_game
 
-MODE = r"Mode:\s*\[Play\]\s*/\s*Training"
+MODE = r"Mode:\s*\[Play\]\s*/\s*Training\s*/\s*Piece Style"
 DIFFICULTY = r"Difficulty:\s*Easy\s*/\s*\[Normal\]\s*/\s*Hard"
 CHOOSE = r"Choose a side"
 WHITE = r"Choose a side:\s*\[White\]\s*/\s*Black\s*/\s*Random"
@@ -54,13 +54,104 @@ def sidebar(rendered):
     return ""
 
 
+def visible_status(rendered):
+    side = sidebar(rendered)
+    if side:
+        return side
+    try:
+        _, bottom, _, _ = board_roi(rendered)
+    except StopIteration:
+        return ""
+    return " ".join(line.strip() for line in rendered.splitlines()[bottom + 1 :])
+
+
+def board_roi(rendered):
+    """Coordinates exclude the border, side panel, and footer."""
+    lines = rendered.splitlines()
+    top = next(i for i, line in enumerate(lines) if re.search(r"┌─{8,}┐", line))
+    border = re.search(r"┌─{8,}┐", lines[top])
+    left, right = border.start(), border.end() - 1
+    expected_bottom = "└" + "─" * (right - left - 1) + "┘"
+    bottom = next(i for i in range(top + 1, len(lines)) if lines[i][left : right + 1] == expected_bottom)
+    return top, bottom, left, right
+
+
+def board_profile(term):
+    rendered = screen(term.data)
+    top, bottom, left, right = board_roi(rendered)
+    lines = rendered.splitlines()
+    pixels = tuple(line[left + 1 : right] for line in lines[top + 1 : bottom])
+    return top, bottom, left, right, pixels
+
+
+def paint_cells(data):
+    """Track per-character foreground/background on the final PTY screen."""
+    cells = {}
+    row = col = 0
+    foreground = background = None
+
+    def write(chunk):
+        nonlocal row, col
+        for ch in chunk.decode("utf-8", "replace"):
+            if ch == "\r":
+                col = 0
+            elif ch == "\n":
+                row += 1
+            elif ch.isprintable():
+                cells.setdefault(row, {})[col] = (ch, foreground, background)
+                col += 1
+
+    start = 0
+    for command in CSI.finditer(data):
+        write(data[start : command.start()])
+        code = command.group()[2:]
+        if code.endswith((b"H", b"f")):
+            coords = (code[:-1] + b";").split(b";")
+            row, col = int(coords[0] or b"1") - 1, int(coords[1] or b"1") - 1
+        elif code in (b"2J", b"?1049h", b"?1049l"):
+            cells.clear()
+        elif code in (b"K", b"0K"):
+            cells[row] = {x: attrs for x, attrs in cells.get(row, {}).items() if x < col}
+        elif code in (b"m", b"0m"):
+            foreground = background = None
+        elif code == b"39m":
+            foreground = None
+        elif code == b"49m":
+            background = None
+        elif code.startswith(b"38;5;") and code.endswith(b"m"):
+            foreground = int(code[5:-1])
+        elif code.startswith(b"48;5;") and code.endswith(b"m"):
+            background = int(code[5:-1])
+        start = command.end()
+    write(data[start:])
+    return cells
+
+
+def board_colors(term, accept_highlight=False):
+    data = paint_cells(term.data)
+    top, bottom, left, right, _ = board_profile(term)
+    field = []
+    for y in range(top + 1, bottom):
+        field.extend(attrs for x, attrs in data.get(y, {}).items() if left < x < right)
+    backgrounds = {bg for _, _, bg in field}
+    piece_colors = {fg for ch, fg, bg in field if ch.strip() and bg in (235, 239)}
+    assert {239, 235} <= backgrounds, backgrounds
+    assert {81, 252} <= piece_colors, piece_colors
+    if accept_highlight:
+        assert 24 in backgrounds, "missing cursor highlight"
+
+
+def art_pixels(art):
+    return sum(("\u2500" <= ch <= "\u259f") or ("\u2801" <= ch <= "\u28ff") for ch in art)
+
+
 def status(term, needle, timeout=10):
     pattern = re.compile(needle, re.IGNORECASE)
     deadline = time.monotonic() + timeout
     while True:
         rendered = screen(term.data)
         assert "CARTRIDGE ERROR" not in rendered, rendered
-        current = sidebar(rendered)
+        current = visible_status(rendered)
         if pattern.search(current):
             return current
         left = deadline - time.monotonic()
@@ -94,10 +185,8 @@ def game(binary, cwd):
         status(term, r"White to move.*You:\s*White.*CPU: Normal")
         orientation(term, "abcdefgh")
         rendered = screen(term.data)
-        assert sum("\u2801" <= ch <= "\u28ff" for ch in rendered) > 64, rendered
-        assert b"38;5;81m" in term.data, "missing contrasting dark-piece ink"
-        assert b"48;5;239m" in term.data and b"48;5;235m" in term.data, "missing checkerboard colors"
-        assert b"48;5;24m" in term.data, "missing cursor highlight"
+        assert sum("\u2580" <= ch <= "\u259f" for ch in rendered) > 32, rendered
+        board_colors(term, accept_highlight=True)
         for key, square in [(b"h", "d2"), (b"l", "e2"), (b"k", "e3"), (b"j", "e2")]:
             term.send([key])
             status(term, rf"Cursor {square}")
@@ -165,6 +254,129 @@ def training(binary, cwd):
         term.exit(b"\x03")
     print("PASS: Training discovery, hint, invalid move, retry, e2-e4 with Vim, and next lesson")
 
+def style_menu(term, code):
+    term.send([b"h"])
+    status(term, r"Mode:\s*Play\s*/\s*Training\s*/\s*\[Piece Style\]")
+    term.send([ENTER])
+    status(term, rf"Style:\s*\[{code}\b")
+
+
+def style_workflow(binary, cwd):
+    with Terminal(binary, cwd, "--game", "chess") as term:
+        term.resize(24, 80)
+        status(term, MODE)
+        style_menu(term, "D")
+        term.resize(14, 39)
+        status(term, r"Style D\s*\|\s*Enter apply / B cancel")
+        assert sum("♔" <= ch <= "♟" for line in board_profile(term)[4] for ch in line) == 32
+        term.resize(24, 80)
+        status(term, r"Style:\s*\[D\b")
+        # All six previews must change the actual shapes, not just the footer.
+        by_size = {}
+        for rows, columns in ((24, 80), (48, 132)):
+            term.resize(rows, columns)
+            samples = {}
+            for n, code in enumerate("DEFABC"):
+                if n:
+                    # Right arrow, Vim down/right, and cursor wrapping.
+                    term.send([RIGHT if n % 2 else b"j"])
+                status(term, rf"Style:\s*\[{code}\b")
+                term.settle()
+                _, _, _, _, pixels = board_profile(term)
+                samples[code] = pixels
+                art = "".join(pixels)
+                assert art_pixels(art) > 32, (code, rows, columns, art)
+                board_colors(term)
+                if code in "ABC":
+                    assert any("\u2801" <= ch <= "\u28ff" for ch in art), (code, art)
+                if code == "D":
+                    assert any("\u2580" <= ch <= "\u259f" for ch in art), (code, art)
+                if code == "E":
+                    assert any("\u2500" <= ch <= "\u257f" for ch in art), (code, art)
+                if code == "F":
+                    assert any("\u2580" <= ch <= "\u259f" for ch in art), (code, art)
+                    assert any("\u25a0" <= ch <= "\u25ff" for ch in art), (code, art)
+            assert len(set(samples.values())) == 6, f"not all shapes differed at {columns}×{rows}"
+            by_size[rows, columns] = samples
+            term.send([b"l"])
+            status(term, r"Style:\s*\[D\b")
+
+        reference = by_size[48, 132]
+        term.send([b"l"])
+        status(term, r"Style:\s*\[E\b")
+        assert board_profile(term)[4] == reference["E"]
+        term.send([b"b"])
+        status(term, r"Kept:\s*D\b")
+        assert board_profile(term)[4] == reference["D"], "cancel did not restore D visibly"
+        term.send([ENTER, b"l", b"l"])
+        status(term, r"Style:\s*\[F\b")
+        term.send([ENTER])
+        status(term, r"Applied:\s*F\b")
+        assert board_profile(term)[4] == reference["F"], "applied F does not match its preview"
+
+        # Preview styling is visible in real games and lessons, not only setup.
+        term.send([RIGHT])
+        play_menu(term)
+        term.send([ENTER])
+        status(term, r"White to move")
+        assert board_profile(term)[4] == reference["F"], "Play ignored the applied artwork"
+        board_colors(term, accept_highlight=True)
+        term.send([b"r"])
+        status(term, MODE)
+        style_menu(term, "F")
+        term.send([b"b", RIGHT, RIGHT, ENTER, ENTER])
+        status(term, r"I hint")
+        assert board_profile(term)[4] == reference["F"], "Training ignored the applied artwork"
+        board_colors(term, accept_highlight=True)
+        term.expect(r"CARTRIDGE LIBRARY", term.send([ESC]))
+        term.expect(r"Rescanned", term.send([F5]))
+        term.send([ENTER])
+        status(term, MODE)
+        style_menu(term, "F")
+        term.send([RIGHT])
+        status(term, r"Style:\s*\[A\b")
+        term.expect(r"CARTRIDGE LIBRARY", term.send([ESC]))
+        term.send([ENTER])
+        status(term, MODE)
+        style_menu(term, "F")  # Leaving mid-preview may not replace confirmed F.
+        term.exit(b"\x03")
+
+    with Terminal(binary, cwd, "--game", "chess") as term:
+        term.resize(24, 80)
+        status(term, MODE)
+        style_menu(term, "D")
+        assert board_profile(term)[4] == by_size[24, 80]["D"], "a fresh process did not restore D"
+        term.exit(b"\x03")
+    print("PASS: six distinct A–F previews at 80×24 and 132×48, colors, cancel/apply, Play/Training, R/Esc/F5 and fresh D")
+
+
+def no_color(binary, cwd):
+    os.environ["NO_COLOR"] = "1"
+    try:
+        with Terminal(binary, cwd, "--game", "chess") as term:
+            term.resize(48, 132)
+            status(term, MODE)
+            style_menu(term, "D")
+            term.expect(r"Chess\s*/\s*NO_COLOR")
+            rendered = screen(term.data)
+            top, bottom, left, right = board_roi(rendered)
+            rows = (bottom - top - 3) // 8
+            cols = (right - left + 1 - 6) // 8
+            lines = rendered.splitlines()
+
+            def rook(rank):
+                start = top + 2 + rank * rows
+                return tuple(line[left + 3 : left + 3 + cols] for line in lines[start : start + rows])
+
+            dark, light = rook(0), rook(7)
+            assert dark != light and all(art_pixels("".join(piece)) > 0 for piece in (dark, light))
+            assert not re.search(rb"\x1b\[[34]8;5;\d+m", term.data), "NO_COLOR emitted palette escapes"
+            term.exit(b"\x03")
+    finally:
+        os.environ.pop("NO_COLOR", None)
+    print("PASS: NO_COLOR disables palette and distinguishes both sides with monochrome piece textures")
+
+
 def hot_drop(binary, cwd):
     package = cwd / "portable copy"
     games = package / "games"
@@ -199,7 +411,7 @@ def responsive(binary, cwd):
         border = next(line for line in lines if "┌" in line and "┐" in line)
         bottom = next(line for line in lines if "└" in line and "┘" in line)
         chars = "".join(lines)
-        dots = sum("\u2801" <= ch <= "\u28ff" for ch in chars)
+        dots = art_pixels("".join(board_profile(term)[4]))
         icons = sum("♔" <= ch <= "♟" for ch in chars)
         return border.count("─"), lines.index(bottom) - lines.index(border), dots, icons
 
@@ -242,6 +454,8 @@ def main():
         game(binary, cwd)
         training(binary, cwd)
         responsive(binary, cwd)
+        style_workflow(binary, cwd)
+        no_color(binary, cwd)
         hot_drop(binary, cwd)
 
 

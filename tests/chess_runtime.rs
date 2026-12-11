@@ -280,3 +280,65 @@ fn hard_sees_a_forced_mate_threat_that_normal_misses() {
     assert!(normal.contains("Computer played g4-h3"), "{normal}");
     assert!(hard.contains("Computer played g4-f3"), "{hard}");
 }
+
+#[test]
+fn optional_chess_style_is_typed_and_isolated_from_other_plugins() {
+    use termcade::engine::{ChessStyle, ChessStyleFrame};
+
+    fn fixture(id: &str, extra: &str) -> Game {
+        let source = format!(
+            r#"
+  local rows = {{}}
+  for i = 1, 10 do rows[i] = string.rep(" ",18) end
+  return {{
+    api=1,id={id:?},title="Fixture",width=18,height=10,
+    init=function() end,key=function() end,tick=function() end,
+    draw=function() return {{rows=rows{extra}}} end,
+  }}
+"#
+        );
+        let game = Game::load("theme validation fixture", &source).unwrap();
+        game.start().unwrap();
+        game
+    }
+    assert_eq!(fixture("chess", "").frame().unwrap().chess_style, None);
+    let good = fixture("chess", ",chess_style={applied='D',preview='E'}")
+        .frame()
+        .unwrap()
+        .chess_style
+        .unwrap();
+    assert_eq!(
+        good,
+        ChessStyleFrame {
+            applied: ChessStyle::D,
+            preview: Some(ChessStyle::E)
+        }
+    );
+    assert_eq!(good.visible(), ChessStyle::E);
+    let applied_only = fixture("chess", ",chess_style={applied='F'}")
+        .frame()
+        .unwrap()
+        .chess_style
+        .unwrap();
+    assert_eq!(applied_only.visible(), ChessStyle::F);
+    for broken in [
+        ",chess_style=4",
+        ",chess_style={}",
+        ",chess_style={applied='G'}",
+        ",chess_style={applied=1}",
+        ",chess_style={applied='D',preview=false}",
+        ",chess_style={applied='D',preview='😀'}",
+        ",chess_style={applied='D',preview=string.char(27)}",
+        ",chess_style={applied='D',preview=string.char(255)}",
+    ] {
+        let error = fixture("chess", broken).frame().unwrap_err();
+        assert!(error.to_string().contains("chess_style"), "{error}");
+    }
+    assert_eq!(
+        fixture("other-game", ",chess_style='own custom value'")
+            .frame()
+            .unwrap()
+            .chess_style,
+        None
+    );
+}

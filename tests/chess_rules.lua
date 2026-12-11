@@ -194,6 +194,52 @@ end)
 if cartridge.init then
 
 
+
+  status("piece styles preview without changing chess state, apply/cancel, and initialize safely", function()
+    local function expect_style(applied, preview)
+      local frame = cartridge.draw()
+      eq(frame.chess_style.applied, applied, "applied style")
+      eq(frame.chess_style.preview, preview, "preview style")
+      return frame
+    end
+    cartridge.init()
+    local initial = expect_style("D", nil)
+    cartridge.key("h")
+    cartridge.key("enter")
+    for _, code in ipairs({"D", "E", "F", "A", "B", "C"}) do
+      local shown = expect_style("D", code)
+      eq(snapshot(shown.rows), snapshot(initial.rows), "preview altered the logical board")
+      cartridge.key("right")
+    end
+    expect_style("D", "D")
+    cartridge.key("up")
+    expect_style("D", "C")
+    cartridge.key("b")
+    expect_style("D", nil)
+    cartridge.key("enter")
+    expect_style("D", "D")
+    cartridge.key("down")
+    cartridge.key("j")
+    expect_style("D", "F")
+    cartridge.key("enter")
+    expect_style("F", nil)
+    for _, key in ipairs({"right", "enter", "enter", "enter"}) do cartridge.key(key) end
+    local real = expect_style("F", nil)
+    assert(real.status:match("White to move"), real.status)
+
+    cartridge.init("C")
+    expect_style("C", nil)
+    for _, key in ipairs({"right", "enter", "enter"}) do cartridge.key(key) end
+    local training = expect_style("C", nil)
+    assert(training.status:match("I hint"), training.status)
+    for _, invalid in ipairs({"", "AF", "d", "%", 5, {}}) do
+      cartridge.init(invalid)
+      expect_style("D", nil)
+    end
+    cartridge.init()
+    expect_style("D", nil)
+  end)
+
   status("Training rolls back an incorrect attempt, gives a hint, and advances after success", function()
     local function expect_status(pattern)
       local text = cartridge.draw().status
