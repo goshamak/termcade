@@ -113,8 +113,11 @@ local function landing_row()
   return drop
 end
 
+local vim_motion = {h = "left", j = "down", k = "up", l = "right"}
+
 local function key(k)
   if finished then return end
+  k = vim_motion[k] or k
   if k == "left" or k == "a" then shift(x - 1, y, angle)
   elseif k == "right" or k == "d" then shift(x + 1, y, angle)
   elseif k == "up" or k == "w" or k == "z" or k == "x" then
@@ -177,7 +180,7 @@ end
 return {
   api = 1, id = "stackfall", title = "Stackfall",
   summary = "Stack seven falling shapes, clear rows and keep pace as gravity speeds up.",
-  controls = "Left/Right or A/D: move   Up/W/X or Z: rotate   Down/S: soft drop   Space: hard drop",
+  controls = "Left/Right or H/L or A/D: move   Up/K/W/X: rotate   Z: reverse rotate   Down/J/S: soft drop   Space: hard drop",
   width = width, height = height,
   tiles = {
     I = {glyph = "[]", ink = "cyan"}, J = {glyph = "[]", ink = "blue"},

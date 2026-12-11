@@ -149,3 +149,25 @@ fn stackfall_completes_and_clears_a_line_with_normal_controls() {
     assert!(!frame.finished);
     assert!(frame.rows.last().unwrap().contains(&b' '));
 }
+
+#[test]
+fn vim_keys_match_arrows_in_both_arcades() {
+    for (id, motions) in [
+        ("prism-break", &[("h", "left"), ("l", "right")][..]),
+        (
+            "stackfall",
+            &[("h", "left"), ("j", "down"), ("k", "up"), ("l", "right")][..],
+        ),
+    ] {
+        for &(vim, arrow) in motions {
+            let from_vim = start_with(id, "math.randomseed(1)");
+            let from_arrow = start_with(id, "math.randomseed(1)");
+            let initial = checked_frame(&from_vim);
+            from_vim.key(vim).unwrap();
+            from_arrow.key(arrow).unwrap();
+            let moved = checked_frame(&from_vim);
+            assert_ne!(moved.rows, initial.rows, "{id}: {vim} did nothing");
+            assert_eq!(moved, checked_frame(&from_arrow), "{id}: {vim} vs {arrow}");
+        }
+    }
+}

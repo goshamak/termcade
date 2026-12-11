@@ -45,8 +45,9 @@ end
 
 local function key(k)
   if state ~= "serve" and state ~= "play" then return end
-  if k == "left" or k == "a" or k == "right" or k == "d" then
-    local direction = (k == "left" or k == "a") and -1 or 1
+  local direction = (k == "left" or k == "a" or k == "h") and -1
+    or (k == "right" or k == "d" or k == "l") and 1
+  if direction then
     left = clamp(left + direction * 2, 1, width - paddle_width + 1)
     if state == "serve" then park_ball() end
   elseif k == "space" and state == "serve" then
@@ -136,7 +137,7 @@ end
 return {
   api = 1, id = "prism-break", title = "Prism Break",
   summary = "Angle your shots, shatter every brick and keep the ball alive. A breakout-style cartridge.",
-  controls = "Left/Right or A/D: move   Space: serve",
+  controls = "Left/Right or H/L or A/D: move   Space: serve",
   width = width, height = height,
   tiles = {
     ["1"] = {glyph = "##", ink = "pink"}, ["2"] = {glyph = "##", ink = "violet"},
