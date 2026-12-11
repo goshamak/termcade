@@ -10,8 +10,8 @@ import tempfile
 import time
 
 sys.dont_write_bytecode = True
-from pty_smoke import CSI, DOWN, ENTER, ESC, ROOT
-from web_pty import Browser, F2, LIBRARY, LINK, PROMPT, absent_after_exit, no_listener, selected, terminal
+from pty_smoke import CSI, ENTER, ESC, ROOT, select_game
+from web_pty import Browser, F2, LIBRARY, LINK, PROMPT, absent_after_exit, no_listener, terminal
 
 ALT = b"\x1b[?1049h"
 OSC8 = re.compile(rb"\x1b\]8;[^;\x1b\x07]*;([^\x1b\x07]*)(\x1b\\|\x07)")
@@ -165,7 +165,7 @@ def enabled(binary, cwd):
 
         term.resize(32, 80)
         term.expect(LIBRARY, term.send([ESC]))
-        term.expect(selected("Minesweeper"), term.send([DOWN]))
+        select_game(term, "Minesweeper")
         term.exit(b"q")
         absent_after_exit(browser.port)
     opener_result = ", O scope/argv" if TEST_OPENER else ""
@@ -184,7 +184,7 @@ def graceful_open_failure(binary, cwd):
                 no_launch(term, log)
             term.expect(r"Could not open browser automatically")
             term.expect(LIBRARY, term.send([ENTER]))
-            term.expect(selected("Minesweeper"), term.send([DOWN]))
+            select_game(term, "Minesweeper")
             term.exit(b"q")
             absent_after_exit(browser.port)
     print("PASS: failing or missing xdg-open leaves the terminal game and listener healthy")

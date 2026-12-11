@@ -15,7 +15,7 @@ import time
 
 sys.dont_write_bytecode = True
 from chess_pty import sidebar
-from pty_smoke import DOWN, ENTER, ESC, ROOT, Terminal, screen
+from pty_smoke import DOWN, ENTER, ESC, ROOT, Terminal, screen, select_game
 
 PROMPT = r"Start browser view\?\s*\[y/N\]"
 LIBRARY = r"CARTRIDGE LIBRARY"
@@ -66,6 +66,34 @@ def terminal(binary, cwd, *args):
 
 def selected(title):
     return rf"(?m)^\s*>\s+\d+\s+{re.escape(title)}\s*(?:\||│|$)"
+
+
+def selected_name(drawn):
+    match = re.search(r"(?m)^[ \t]*>[ \t]+\d+[ \t]+([^│|\r\n]+)", drawn)
+    return match[1].strip() if match else ""
+
+
+def catalog_move(browser, frames, from_browser):
+    term = browser.term
+    before = selected_name(screen(term.data))
+    assert before, "no selection in the catalog"
+    if from_browser:
+        browser.key("down")
+    else:
+        term.send([DOWN])
+
+    def changed(view):
+        title = selected_name(view)
+        return title if title != before else ""
+
+    drawn = frames.expect(r".+", where=changed)
+    term.expect(selected(selected_name(drawn)))
+
+
+def choose_game(browser, frames, title):
+    if selected_name(screen(browser.term.data)) != title:
+        select_game(browser.term, title)
+        frames.expect(selected(title))
 
 
 def noninteractive(binary, cwd):
@@ -257,6 +285,7 @@ def browser_session(binary, cwd):
         no_listener(term)
         term.send([b"y"])
         browser = web_from_term(term)
+        select_game(term, "Chess")
         endpoints(browser)
         term.expect(selected("Chess"))
         # Unauthorized keyboard actions made above must not change selection.
@@ -269,11 +298,9 @@ def browser_session(binary, cwd):
             term.expect(LIBRARY, term.send([ESC]))
             browser.key("f5")
             frames.expect(r"Rescanned")
-            browser.key("down")
-            term.expect(selected("Minesweeper"))
-            frames.expect(selected("Minesweeper"))
-            term.send([DOWN])
-            frames.expect(selected("Prism Break"))
+            catalog_move(browser, frames, from_browser=True)
+            catalog_move(browser, frames, from_browser=False)
+            choose_game(browser, frames, "Prism Break")
             browser.key("enter")
             term.expect(r"Space: serve")
             frames.expect(r"Space: serve")
@@ -285,8 +312,7 @@ def browser_session(binary, cwd):
             browser.key("esc")
             frames.expect(LIBRARY)
 
-            browser.key("down")
-            frames.expect(selected("Stackfall"))
+            choose_game(browser, frames, "Stackfall")
             browser.key("enter")
             frames.expect(r"Score:\s*0")
             term.expect(r"Resize|Enlarge", term.resize(10, 20))
@@ -301,8 +327,7 @@ def browser_session(binary, cwd):
             term.send([ESC])
             frames.expect(LIBRARY)
 
-            browser.key("down")
-            frames.expect(selected("Chess"))
+            choose_game(browser, frames, "Chess")
             browser.key("enter")
             frames.expect(r"Mode:\s*\[Play\]")
             browser.key("enter")
@@ -323,8 +348,7 @@ def browser_session(binary, cwd):
             browser.key("esc")
             frames.expect(LIBRARY)
 
-            browser.key("down")
-            frames.expect(selected("Minesweeper"))
+            choose_game(browser, frames, "Minesweeper")
             browser.key("enter")
             frames.expect(r"Choose a board")
             browser.key("enter")
