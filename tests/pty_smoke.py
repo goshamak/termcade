@@ -158,6 +158,17 @@ class Terminal:
         assert termios.tcgetattr(self.slave) == self.original, "terminal attributes were not restored"
 
 
+def select_game(term, title):
+    """Select by the current menu label, not an assumed position in the library."""
+    term.expect(r"CARTRIDGE LIBRARY")
+    selected = re.compile(r"^\s*>\s+\d+\s+" + re.escape(title) + r"\s*(?:\||│|$)", re.MULTILINE)
+    for _ in range(128):
+        if selected.search(screen(term.data)):
+            return
+        term.send([DOWN])
+    raise AssertionError(f"cartridge not found in the library: {title}")
+
+
 def main():
     binary = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "target/debug/termcade").resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="termcade-smoke-") as tmp:
@@ -167,20 +178,22 @@ def main():
             term.expect(r"Stackfall")
             assert not (termios.tcgetattr(term.slave)[3] & termios.ICANON), "terminal never entered raw mode"
             serve = r"Bricks:\s*\d+[^\n]*Space: serve"
+            select_game(term, "Prism Break")
             term.expect(serve, term.send([ENTER]))
             term.expect(r"Paused", term.send([b"p"]))
             term.expect(r"Lives", term.send([b"p", b" "]))
             assert not re.search(serve, screen(term.data), re.IGNORECASE), "Space did not serve the ball"
             term.expect(serve, term.send([b"r"]))
             term.expect(r"Stackfall", term.send([ESC]))
-            term.expect(r"Lines", term.send([DOWN, ENTER]))
+            select_game(term, "Stackfall")
+            term.expect(r"Lines", term.send([ENTER]))
             term.expect(r"Score\s*[: ]\s*[1-9]\d*", term.send([b" "]))
             term.expect(r"Paused", term.send([b"p"]))
             term.send([b"p"])
             term.expect(r"Score\s*[: ]\s*0\b", term.send([b"r"]))
             term.expect(r"Prism Break", term.send([ESC]))
             term.exit(b"q")
-        print("PASS: both bundled games, hard drop, pause, restart, menu and terminal restoration")
+        print("PASS: Prism Break and Stackfall, hard drop, pause, restart, menu and terminal restoration")
 
         plugins = cwd / "plugin fixtures"
         plugins.mkdir()
@@ -193,7 +206,8 @@ def main():
             source = (ROOT / "examples/orbit-dot.lua").read_text(encoding="utf-8")
             (plugins / "orbit.lua").write_text(source, encoding="utf-8")
             term.expect(r"Orbit Dot", term.send([F5]))
-            term.expect(r"Moves:\s*0", term.send([UP, ENTER]))
+            select_game(term, "Orbit Dot")
+            term.expect(r"Moves:\s*0", term.send([ENTER]))
             term.expect(r"Paused", term.send([b"p"]))
             term.send([RIGHT])
             assert not re.search(r"Moves:\s*1", screen(term.data)), "paused game consumed movement"
@@ -211,10 +225,12 @@ def main():
         (plugins / "runtime-failure.lua").write_text(broken_at_runtime, encoding="utf-8")
         with Terminal(binary, cwd, "--plugins", str(plugins)) as term:
             term.expect(r"Crash Test")
+            select_game(term, "Crash Test")
             term.expect(r"CARTRIDGE ERROR", term.send([ENTER]))
             term.expect(r"test crash")
             term.expect(r"CARTRIDGE LIBRARY", term.send([ESC]))
-            term.expect(r"Moves:\s*0", term.send([DOWN, ENTER]))
+            select_game(term, "Orbit Dot")
+            term.expect(r"Moves:\s*0", term.send([ENTER]))
             term.expect(r"Resize to at least", term.resize(7, 31))
             term.expect(r"Enlarge terminal", term.resize(6, 31))
             term.expect(r"Moves:\s*0", term.resize(32, 80))
