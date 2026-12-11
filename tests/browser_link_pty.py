@@ -17,6 +17,9 @@ ALT = b"\x1b[?1049h"
 OSC8 = re.compile(rb"\x1b\]8;[^;\x1b\x07]*;([^\x1b\x07]*)(\x1b\\|\x07)")
 ST = b"\x1b\\"
 CAPTION = re.compile(r"Open (?:in browser|link)", re.IGNORECASE)
+# The macOS opener is an absolute path; don't launch a user's real browser
+# during a test. On Linux PATH can direct xdg-open to the private stub.
+TEST_OPENER = sys.platform.startswith("linux")
 
 
 def wait_for(term, predicate, what, timeout=4):
@@ -127,7 +130,7 @@ def declines(binary, cwd):
                 no_listener(term)
                 term.send([b"n"])
             term.expect(LIBRARY)
-            term.send([F2, b"o"])
+            term.send([F2] + ([b"o"] if TEST_OPENER else []))
             no_listener(term)
             no_launch(term, log)
             assert_no_link(bytes(term.data))
@@ -146,8 +149,9 @@ def enabled(binary, cwd):
             view = frames.expect(LIBRARY)
             assert not re.search(LINK, view) and CAPTION.search(view) is None
         term.expect(LIBRARY, term.send([ESC]))
-        term.send([b"o", b"O"])
-        no_launch(term, log)
+        if TEST_OPENER:
+            term.send([b"o", b"O"])
+            no_launch(term, log)
 
         term.resize(9, 24)
         mark = term.send([F2])
@@ -155,15 +159,17 @@ def enabled(binary, cwd):
         assert all(url == target for url, _ in narrow), "F2 truncated or regenerated the URL"
         assert any(CAPTION.search(caption) for _, caption in narrow), narrow
         no_launch(term, log)
-        term.send([b"O"])
-        launched_url(term, log, target)
+        if TEST_OPENER:
+            term.send([b"O"])
+            launched_url(term, log, target)
 
         term.resize(32, 80)
         term.expect(LIBRARY, term.send([ESC]))
         term.expect(selected("Minesweeper"), term.send([DOWN]))
         term.exit(b"q")
         absent_after_exit(browser.port)
-    print("PASS: complete ST-terminated OSC 8 before and after alternate, F2 narrow label, O scope/argv, no token/OSC in SSE")
+    opener_result = ", O scope/argv" if TEST_OPENER else ""
+    print(f"PASS: complete ST-terminated OSC 8 before and after alternate, F2 narrow label{opener_result}, no token/OSC in SSE")
 
 
 def graceful_open_failure(binary, cwd):
@@ -192,7 +198,10 @@ def main():
         cwd = Path(scratch)
         declines(binary, cwd)
         enabled(binary, cwd)
-        graceful_open_failure(binary, cwd)
+        if TEST_OPENER:
+            graceful_open_failure(binary, cwd)
+        else:
+            print("SKIP: mocked desktop opener is available only on Linux; no browser is launched")
 
 
 if __name__ == "__main__":
