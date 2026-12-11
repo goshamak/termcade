@@ -1,4 +1,5 @@
 mod app;
+mod browser_link;
 mod chess_art;
 mod help;
 mod screen;
@@ -6,6 +7,7 @@ mod shutdown;
 mod view;
 mod web;
 use app::App;
+use browser_link::{Launcher, LocalLink};
 use crossterm::{
     cursor::{Hide, Show},
     event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
@@ -35,7 +37,7 @@ const HELP: &str = "Termcade • terminal arcade with Lua cartridges
 
 Library: Up/Down, Enter, F5 rescan, I issues, Q quit
 In game: ? controls, P pause, R restart, Esc library, Ctrl+C quit
-When browser play is enabled: F2 displays the private local link";
+When browser play is enabled: F2 displays the clickable local link, O opens it there";
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum BrowserMode {
@@ -177,6 +179,18 @@ fn browser_key(input: &str) -> Option<KeyEvent> {
     Some(KeyEvent::new(code, KeyModifiers::NONE))
 }
 
+fn show_startup_link(link: &LocalLink) -> io::Result<()> {
+    let mut out = io::stdout().lock();
+    write!(out, "Browser view: ")?;
+    screen::write_terminal_link(&mut out, link, link.as_str())?;
+    writeln!(out)?;
+    writeln!(
+        out,
+        "Click the local link, or press O on the link screen. F2 shows it again."
+    )?;
+    out.flush()
+}
+
 fn tui(mut app: App, mode: BrowserMode) -> io::Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(io::Error::other(
@@ -195,8 +209,7 @@ fn tui(mut app: App, mode: BrowserMode) -> io::Result<()> {
     let browser = if enabled {
         match web::Web::start() {
             Ok(service) => {
-                println!("Browser view: {}", service.url());
-                println!("Open the link on this computer. Press F2 in Termcade to see it again.");
+                show_startup_link(service.link())?;
                 Some(service)
             }
             Err(err) => {
@@ -208,6 +221,7 @@ fn tui(mut app: App, mode: BrowserMode) -> io::Result<()> {
         None
     };
     let mut link_open = browser.is_some();
+    let mut launcher = Launcher::default();
     let _guard = Terminal::enter()?;
     let mut output = BufWriter::new(io::stdout());
     let mut old = None;
@@ -216,6 +230,7 @@ fn tui(mut app: App, mode: BrowserMode) -> io::Result<()> {
     let period = Duration::from_millis(33);
     let mut last = Instant::now();
     while !signals.requested() {
+        launcher.poll();
         if let Some(service) = &browser {
             // A remote client cannot monopolize this loop or delay terminal keys.
             for key in (0..16).map_while(|_| service.try_key()) {
@@ -246,7 +261,7 @@ fn tui(mut app: App, mode: BrowserMode) -> io::Result<()> {
         let screen = if let Some(service) = &browser
             && link_open
         {
-            view::browser_link(size, service.url(), connected)
+            view::browser_link(size, service.link(), connected, launcher.notice())
         } else {
             view::render(&app, size, connected)
         };
@@ -265,6 +280,12 @@ fn tui(mut app: App, mode: BrowserMode) -> io::Result<()> {
                         app.key(k, terminal::size()?);
                     } else if matches!(k.code, KeyCode::Esc | KeyCode::Enter) {
                         link_open = false;
+                    } else if k.kind == KeyEventKind::Press
+                        && matches!(k.code, KeyCode::Char('o' | 'O'))
+                        && (k.modifiers - KeyModifiers::SHIFT).is_empty()
+                        && let Some(service) = &browser
+                    {
+                        launcher.request(service.link());
                     }
                 }
                 if app.quitting || !event::poll(Duration::ZERO)? {

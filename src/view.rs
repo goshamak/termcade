@@ -1,5 +1,6 @@
 use crate::{
     app::{App, Page, Session},
+    browser_link::LocalLink,
     screen::{Screen, clean},
 };
 use crossterm::style::Colored;
@@ -34,35 +35,72 @@ fn game_caption(s: &mut Screen, x: usize, y: usize, caption: &str) {
     };
     s.text_in(x, y, caption, Cyan, right.saturating_sub(x));
 }
-pub fn browser_link(size: (u16, u16), url: &str, connected: bool) -> Screen {
+pub fn browser_link(
+    size: (u16, u16),
+    link: &LocalLink,
+    connected: bool,
+    notice: Option<&str>,
+) -> Screen {
     let mut s = Screen::new(size.0, size.1);
+    if s.h == 0 {
+        return s;
+    }
     let x = usize::from(s.w >= 76) * 2;
     let width = s.w.saturating_sub(2 * x);
     let bottom = s.h.saturating_sub(1);
-    s.text(x, 0, "Browser view", Cyan);
+    let title = if s.h == 2 {
+        "O: open browser"
+    } else {
+        "Browser view"
+    };
+    if s.h > 1 {
+        s.text(x, 0, title, Cyan);
+    }
     if s.h >= 5 {
         s.rule(x, 1, width, Muted);
     }
-    let first = if s.h >= 8 { 3 } else { 1 };
-    let after = s.wrap(x, first, width, bottom, url, Green);
+    let first = match s.h {
+        1 => 0,
+        2..=4 => 1,
+        5..=7 => 2,
+        _ => 3,
+    };
+    let visible = if link.as_str().len() <= width {
+        link.as_str()
+    } else if width >= 15 {
+        "Open in browser"
+    } else if width >= 9 {
+        "Open link"
+    } else {
+        "Open"
+    };
+    s.hyperlink(x, first, visible, link);
+    let after = first + 1;
     if after < bottom {
-        s.text(
+        s.wrap(
             x,
             after + usize::from(after + 1 < bottom),
-            if connected {
+            width,
+            bottom,
+            notice.unwrap_or(if connected {
                 "Browser connected. Game stays live."
             } else {
-                "Open this private link on this computer. The browser and terminal share one game."
-            },
+                "Click the private link on this computer. Use O if your terminal doesn't open links."
+            }),
             Paper,
         );
     }
-    s.text(
-        x,
-        bottom,
-        "Enter / Esc: return   F2: show this link again",
-        Amber,
-    );
+    if s.h > 2 {
+        let full = "O: open browser   Enter / Esc: return   F2: show link";
+        let footer = if width >= full.len() {
+            full
+        } else if width >= 29 {
+            "O: open browser   Esc: return"
+        } else {
+            "O: open   Esc: back"
+        };
+        s.text(x, bottom, footer, Amber);
+    }
     s
 }
 

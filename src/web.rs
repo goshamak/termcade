@@ -1,4 +1,5 @@
 //! Opt-in loopback viewer. One trusted host owns the game and latest frame.
+use crate::browser_link::LocalLink;
 use std::collections::{HashMap, VecDeque};
 use std::fmt::Write as _;
 use std::io::{self, Read, Write};
@@ -32,7 +33,7 @@ const SECURITY: &str = "Cache-Control: no-store\r\n\
     X-Frame-Options: DENY\r\n";
 
 pub struct Web {
-    address: String,
+    link: LocalLink,
     state: Arc<Shared>,
     acceptor: Option<JoinHandle<()>>,
 }
@@ -66,9 +67,10 @@ impl Web {
         }
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         listener.set_nonblocking(true)?;
-        let host = listener.local_addr()?.to_string();
+        let address = listener.local_addr()?;
+        let host = address.to_string();
         let origin = format!("http://{host}");
-        let address = format!("{origin}/#{token}");
+        let link = LocalLink::new(address.port(), &token)?;
         let state = Arc::new(Shared {
             live: AtomicBool::new(true),
             watchers: AtomicUsize::new(0),
@@ -86,15 +88,15 @@ impl Web {
             .name("termcade-web-listener".into())
             .spawn(move || accept(listener, worker))?;
         Ok(Self {
-            address,
+            link,
             state,
             acceptor: Some(acceptor),
         })
     }
 
     /// A local URL whose fragment must be kept private. It is never served by HTTP.
-    pub fn url(&self) -> &str {
-        &self.address
+    pub fn link(&self) -> &LocalLink {
+        &self.link
     }
 
     pub fn has_watchers(&self) -> bool {
@@ -771,7 +773,7 @@ mod tests {
         }
 
         let web = Web::start()?;
-        let (base, token) = web.url().split_once("/#").unwrap();
+        let (base, token) = web.link().as_str().split_once("/#").unwrap();
         let host = base.strip_prefix("http://").unwrap();
         assert!(host.starts_with("127.0.0.1:"));
         assert_eq!(token.len(), 48);

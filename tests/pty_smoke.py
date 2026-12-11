@@ -22,6 +22,7 @@ import time
 
 ROOT = Path(__file__).resolve().parent.parent
 CSI = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
+OSC = re.compile(rb"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 UP, DOWN, RIGHT = b"\x1b[A", b"\x1b[B", b"\x1b[C"
 ESC, ENTER, F5 = b"\x1b", b"\r", b"\x1b[15~"
 
@@ -32,6 +33,7 @@ def screen(data):
     The renderer only paints changed rows, so a prior status line can remain
     visible even if it is missing from the byte stream after an action.
     """
+    data = OSC.sub(b"", data)
     cells = {}
     row = col = 0
 

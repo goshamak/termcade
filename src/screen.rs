@@ -1,7 +1,11 @@
+use crate::browser_link::LocalLink;
 use crossterm::{
     cursor::MoveTo,
     queue,
-    style::{Color, Colored, Print, ResetColor, SetBackgroundColor, SetForegroundColor},
+    style::{
+        Attribute, Color, Colored, Print, ResetColor, SetAttribute, SetBackgroundColor,
+        SetForegroundColor,
+    },
     terminal::{Clear, ClearType},
 };
 use std::{
@@ -55,11 +59,21 @@ struct Pixel {
     ink: Ink,
     background: Option<TileBackground>,
 }
+// Local browser credentials and their visible text are intentionally stored
+// outside the shared render pixels; web_json cannot include either.
+#[derive(Clone, PartialEq, Eq)]
+struct TerminalLink {
+    x: usize,
+    y: usize,
+    label: String,
+    target: LocalLink,
+}
 #[derive(Clone, PartialEq, Eq)]
 pub struct Screen {
     pub w: usize,
     pub h: usize,
     rows: Vec<Vec<Pixel>>,
+    terminal_link: Option<TerminalLink>,
 }
 impl Screen {
     pub fn new(w: u16, h: u16) -> Self {
@@ -80,7 +94,17 @@ impl Screen {
                 ];
                 h
             ],
+            terminal_link: None,
         }
+    }
+    pub fn hyperlink(&mut self, x: usize, y: usize, label: &str, target: &LocalLink) {
+        let label = clean(label, self.w.saturating_sub(x));
+        self.terminal_link = (y < self.h && !label.is_empty()).then(|| TerminalLink {
+            x,
+            y,
+            label,
+            target: target.clone(),
+        });
     }
     pub fn text(&mut self, x: usize, y: usize, s: &str, ink: Ink) {
         self.text_in(x, y, s, ink, self.w.saturating_sub(x));
@@ -210,7 +234,10 @@ impl Screen {
             queue!(out, ResetColor, Clear(ClearType::All))?;
         }
         for (y, row) in self.rows.iter().enumerate() {
-            if old.is_some_and(|s| s.rows[y] == *row) {
+            let link = self.terminal_link.as_ref().filter(|link| link.y == y);
+            if old.is_some_and(|s| {
+                s.rows[y] == *row && s.terminal_link.as_ref().filter(|link| link.y == y) == link
+            }) {
                 continue;
             }
             let end = row_end(row);
@@ -235,6 +262,16 @@ impl Screen {
                     SetBackgroundColor(background_index(bg).map_or(Color::Reset, Color::AnsiValue)),
                     Print(run)
                 )?;
+            }
+            if let Some(link) = link {
+                queue!(
+                    out,
+                    MoveTo(link.x as u16, y as u16),
+                    SetForegroundColor(Color::AnsiValue(color_index(Ink::Green))),
+                    SetAttribute(Attribute::Underlined)
+                )?;
+                write_terminal_link(out, &link.target, &link.label)?;
+                queue!(out, SetAttribute(Attribute::NoUnderline))?;
             }
         }
         queue!(out, ResetColor)?;
@@ -287,6 +324,19 @@ impl Screen {
     }
 }
 
+pub fn write_terminal_link(
+    out: &mut impl Write,
+    target: &LocalLink,
+    label: &str,
+) -> io::Result<()> {
+    let text = clean(label, 256);
+    let result = target
+        .begin(out)
+        .and_then(|()| out.write_all(text.as_bytes()));
+    // Attempt the closing sequence even when the preceding write failed.
+    result.and(LocalLink::end(out))
+}
+
 fn row_end(row: &[Pixel]) -> usize {
     row.iter()
         .rposition(|p| p.ch != ' ' || p.background.is_some())
@@ -334,5 +384,23 @@ mod tests {
             assert!(snapshot.contains(r#"["<\"\\",221,null],["♞ ",119,235]"#));
         }
         assert!(snapshot.ends_with(",[]]}"));
+    }
+
+    #[test]
+    fn terminal_hyperlink_is_paired_and_is_not_a_shared_pixel() -> io::Result<()> {
+        let mut screen = Screen::new(80, 2);
+        let original = screen.clone();
+        let target = LocalLink::new(49201, &"a".repeat(48))?;
+        screen.hyperlink(0, 0, target.as_str(), &target);
+        assert_eq!(screen.web_json(), original.web_json());
+        let mut rendered = Vec::new();
+        screen.paint(&mut rendered, Some(&original))?;
+        let sequence = format!("\x1b]8;;{0}\x1b\\{0}\x1b]8;;\x1b\\", target.as_str());
+        assert!(String::from_utf8_lossy(&rendered).contains(&sequence));
+        rendered.clear();
+        original.paint(&mut rendered, Some(&screen))?;
+        assert!(String::from_utf8_lossy(&rendered).contains("\x1b[K"));
+        assert!(!String::from_utf8_lossy(&rendered).contains(target.as_str()));
+        Ok(())
     }
 }
