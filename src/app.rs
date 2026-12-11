@@ -170,9 +170,59 @@ impl App {
         }
     }
 }
+pub struct BoardView<'a> {
+    pub width: usize,
+    pub height: usize,
+    pub rows: &'a [Vec<u8>],
+    pub first_column: usize,
+    pub first_row: usize,
+    pub cropped: bool,
+}
+
 impl Session {
     pub fn minimum(&self) -> (usize, usize) {
-        (2 * self.game.info.width + 3, self.game.info.height + 4)
+        if self.frame.playfield.is_some() {
+            // The logical minefield pans when needed; even the largest one
+            // can be played in the same 6×6 viewport as the smallest one.
+            (2 * 6 + 3, 6 + 4)
+        } else {
+            (2 * self.game.info.width + 3, self.game.info.height + 4)
+        }
+    }
+
+    pub fn board_view(&self, size: (u16, u16)) -> Option<BoardView<'_>> {
+        if !self.fits(size) {
+            return None;
+        }
+        if let Some(field) = &self.frame.playfield {
+            let width = field.width.min((usize::from(size.0) - 3) / 2);
+            let height = field.height.min(usize::from(size.1) - 4);
+            let first_column = field
+                .focus_x
+                .saturating_sub(width / 2)
+                .min(field.width - width);
+            let first_row = field
+                .focus_y
+                .saturating_sub(height / 2)
+                .min(field.height - height);
+            Some(BoardView {
+                width,
+                height,
+                rows: &field.rows,
+                first_column,
+                first_row,
+                cropped: width != field.width || height != field.height,
+            })
+        } else {
+            Some(BoardView {
+                width: self.game.info.width,
+                height: self.game.info.height,
+                rows: &self.frame.rows,
+                first_column: 0,
+                first_row: 0,
+                cropped: false,
+            })
+        }
     }
     pub fn fits(&self, size: (u16, u16)) -> bool {
         let (w, h) = self.minimum();

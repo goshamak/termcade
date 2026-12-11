@@ -19,7 +19,9 @@ fn header(s: &mut Screen, title: &str) {
 }
 pub fn render(app: &App, size: (u16, u16)) -> Screen {
     let mut s = Screen::new(size.0, size.1);
-    if s.w < 16 || s.h < 7 || (matches!(app.page, Page::Library) && s.h < 9) {
+    let fits_playfield = matches!(&app.page, Page::Play(session)
+        if session.frame.playfield.is_some() && session.fits(size));
+    if (s.w < 16 && !fits_playfield) || s.h < 7 || (matches!(app.page, Page::Library) && s.h < 9) {
         s.text(0, 0, "TERMCADE", Cyan);
         s.text(0, 1, "Enlarge terminal", Amber);
         return s;
@@ -173,7 +175,7 @@ fn library(s: &mut Screen, app: &App) {
 fn game(s: &mut Screen, session: &Session, size: (u16, u16)) {
     let info = &session.game.info;
     let frame = &session.frame;
-    if !session.fits(size) {
+    let Some(board) = session.board_view(size) else {
         header(s, &info.title);
         let (w, h) = session.minimum();
         s.wrap(
@@ -188,23 +190,38 @@ fn game(s: &mut Screen, session: &Session, size: (u16, u16)) {
         );
         s.text(1, s.h - 1, "Esc: library", Muted);
         return;
-    }
+    };
     // Eight ranks, five lines of border/header and a two-line footer need
     // at least 15 rows. At 14 the general compact board still fits.
     if info.uses_chess_board() && s.h >= 15 {
         chess(s, session);
         return;
     }
-    let bw = info.width * 2;
-    let bh = info.height;
+    let bw = board.width * 2;
+    let bh = board.height;
     let side = s.w >= bw + 29;
     let total = if side { (bw + 2 + 34).min(s.w) } else { bw + 2 };
     let x = (s.w - total) / 2;
     let y = (s.h - (bh + 4)) / 2;
-    s.text(x, y, &info.title, Cyan);
+    let coordinates =
+        |column: usize, row: usize| format!("{}{}", char::from(b'A' + column as u8), row + 1);
+    let caption = if board.cropped {
+        format!(
+            "{}  {}-{}",
+            info.title,
+            coordinates(board.first_column, board.first_row),
+            coordinates(
+                board.first_column + board.width - 1,
+                board.first_row + board.height - 1
+            )
+        )
+    } else {
+        info.title.clone()
+    };
+    s.text(x, y, &caption, Cyan);
     let controls = "P pause  R restart  Esc library";
-    if !side && cols(&info.title) + cols(controls) + 2 <= s.w.saturating_sub(x) {
-        s.text(x + cols(&info.title) + 2, y, controls, Muted);
+    if !side && cols(&caption) + cols(controls) + 2 <= s.w.saturating_sub(x) {
+        s.text(x + cols(&caption) + 2, y, controls, Muted);
     }
     let mode = if frame.finished {
         "FINISHED"
@@ -216,11 +233,23 @@ fn game(s: &mut Screen, session: &Session, size: (u16, u16)) {
     s.text(x, y + 1, "┌", Muted);
     s.rule(x + 1, y + 1, bw, Muted);
     s.text(x + bw + 1, y + 1, "┐", Muted);
-    for (j, row) in frame.rows.iter().enumerate() {
+    for (j, row) in board
+        .rows
+        .iter()
+        .skip(board.first_row)
+        .take(board.height)
+        .enumerate()
+    {
         let yy = y + 2 + j;
         s.text(x, yy, "│", Muted);
         s.text(x + bw + 1, yy, "│", Muted);
-        for (i, c) in row.iter().copied().enumerate() {
+        for (i, c) in row
+            .iter()
+            .copied()
+            .skip(board.first_column)
+            .take(board.width)
+            .enumerate()
+        {
             if c == b' ' {
                 continue;
             }
@@ -270,7 +299,15 @@ fn game(s: &mut Screen, session: &Session, size: (u16, u16)) {
             .chess_style
             .and_then(|choice| choice.preview)
             .map(|style| format!("Style {} | Enter apply / B cancel", style.code()));
-        let status = compact_picker.as_deref().unwrap_or(&frame.status);
+        let compact_setup = frame
+            .playfield
+            .as_ref()
+            .filter(|_| s.w < 40)
+            .and_then(|field| field.compact_status.as_deref());
+        let status = compact_picker
+            .as_deref()
+            .or(compact_setup)
+            .unwrap_or(&frame.status);
         s.text(0, y + bh + 3, &clean(status, 220), Green);
     }
 }

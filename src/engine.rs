@@ -87,6 +87,10 @@ impl Info {
     pub fn uses_chess_board(&self) -> bool {
         self.id == "chess" && self.width == 18 && self.height == 10
     }
+
+    fn uses_minesweeper_playfield(&self) -> bool {
+        self.id == "minesweeper" && self.width == 12 && self.height == 10
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -156,12 +160,80 @@ impl ChessStyleFrame {
     }
 }
 
+/// An optional logical minefield, alongside the original v1 12×10 view.
+/// Focus uses zero-based cell coordinates once the Lua frame is validated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Playfield {
+    pub width: usize,
+    pub height: usize,
+    pub rows: Vec<Vec<u8>>,
+    pub focus_x: usize,
+    pub focus_y: usize,
+    pub compact_status: Option<String>,
+}
+
+impl Playfield {
+    fn read(frame: &Table) -> Result<Option<Self>> {
+        let field = match frame.raw_get::<Value>("playfield")? {
+            Value::Nil => return Ok(None),
+            Value::Table(field) => field,
+            _ => return Err(Error::runtime("playfield must be a table")),
+        };
+        let ranged_integer = |key: &str, min: i64, max: i64, default: Option<i64>| {
+            let raw = match field.raw_get::<Value>(key)? {
+                Value::Integer(n) => Some(n),
+                Value::Nil => default,
+                _ => None,
+            };
+            raw.filter(|n| (min..=max).contains(n))
+                .map(|n| n as usize)
+                .ok_or_else(|| {
+                    Error::runtime(format!("playfield.{key} must be an integer {min}..={max}"))
+                })
+        };
+        let width = ranged_integer("width", 6, 18, None)?;
+        let height = ranged_integer("height", 6, 14, None)?;
+        let focus_x = ranged_integer("focus_x", 1, width as i64, Some(1))? - 1;
+        let focus_y = ranged_integer("focus_y", 1, height as i64, Some(1))? - 1;
+        let rows = read_rows(&field, width, height, "playfield")?;
+        let compact = plain(&field, "compact_status", 80, false)?;
+        Ok(Some(Self {
+            width,
+            height,
+            rows,
+            focus_x,
+            focus_y,
+            compact_status: (!compact.is_empty()).then_some(compact),
+        }))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frame {
     pub rows: Vec<Vec<u8>>,
     pub status: String,
     pub finished: bool,
     pub chess_style: Option<ChessStyleFrame>,
+    pub playfield: Option<Playfield>,
+}
+
+fn read_rows(table: &Table, width: usize, height: usize, label: &str) -> Result<Vec<Vec<u8>>> {
+    let rows: Table = table.raw_get("rows")?;
+    if rows.raw_len() != height {
+        return Err(Error::runtime(format!("wrong number of {label} rows")));
+    }
+    let mut out = Vec::with_capacity(height);
+    for index in 1..=height {
+        let row: mlua::String = rows.raw_get(index)?;
+        let row = row.as_bytes();
+        if row.len() != width || !row.iter().all(|b| b.is_ascii_graphic() || *b == b' ') {
+            return Err(Error::runtime(format!(
+                "{label} row {index}: expected {width} printable ASCII cells"
+            )));
+        }
+        out.push(row.to_vec());
+    }
+    Ok(out)
 }
 
 fn plain(t: &Table, key: &str, max: usize, required: bool) -> Result<String> {
@@ -359,35 +431,23 @@ impl Game {
     pub fn frame(&self) -> Result<Frame> {
         self.fuel.set(FUEL);
         let value: Table = self.draw.call(())?;
-        let rows: Table = value.raw_get("rows")?;
-        if rows.raw_len() != self.info.height {
-            return Err(Error::runtime("wrong number of board rows"));
-        }
-        let mut out = Vec::with_capacity(self.info.height);
-        for index in 1..=self.info.height {
-            let row: mlua::String = rows.raw_get(index)?;
-            let row = row.as_bytes();
-            if row.len() != self.info.width
-                || !row.iter().all(|b| b.is_ascii_graphic() || *b == b' ')
-            {
-                return Err(Error::runtime(format!(
-                    "row {index}: expected {} printable ASCII cells",
-                    self.info.width
-                )));
-            }
-            out.push(row.to_vec());
-        }
+        let rows = read_rows(&value, self.info.width, self.info.height, "board")?;
         let finished = match value.raw_get::<Value>("finished")? {
             Value::Nil => false,
             Value::Boolean(done) => done,
             _ => return Err(Error::runtime("'finished' must be a boolean")),
         };
         Ok(Frame {
-            rows: out,
+            rows,
             status: plain(&value, "status", 220, false)?,
             finished,
             chess_style: if self.info.uses_chess_board() {
                 ChessStyleFrame::read(&value)?
+            } else {
+                None
+            },
+            playfield: if self.info.uses_minesweeper_playfield() {
+                Playfield::read(&value)?
             } else {
                 None
             },

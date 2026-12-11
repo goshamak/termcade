@@ -1,13 +1,7 @@
 -- Minesweeper for Termcade API v1. The whole cartridge ships as one file.
 local WIDTH, HEIGHT = 12, 10
-local AREA, RANDOM_MINES = WIDTH * HEIGHT, 18
+local MIN_WIDTH, MAX_WIDTH, MIN_HEIGHT, MAX_HEIGHT = 6, 18, 6, 14
 local SLICE, PROOF_LIMIT, RANDOM_LIMIT, RANDOM_WORK_LIMIT = 384, 26000, 20, 12000
-local function index(x, y)
-  return (y - 1) * WIDTH + x
-end
-local function xy(i)
-  return (i - 1) % WIDTH + 1, (i - 1) // WIDTH + 1
-end
 local function neighbours(width, height)
   local adjacent = {}
   for y = 1, height do
@@ -23,22 +17,49 @@ local function neighbours(width, height)
   end
   return adjacent
 end
-local NEAR = neighbours(WIDTH, HEIGHT)
+local function checked_area(width, height)
+  assert(math.type(width) == "integer" and width >= MIN_WIDTH and width <= MAX_WIDTH, "grid width must be 6..18")
+  assert(math.type(height) == "integer" and height >= MIN_HEIGHT and height <= MAX_HEIGHT, "grid height must be 6..14")
+  return width * height
+end
+local function make_grid(width, height)
+  local area = checked_area(width, height)
+  return {width = width, height = height, area = area, near = neighbours(width, height)}
+end
+local DEFAULT_GRID = make_grid(WIDTH, HEIGHT)
+local NEAR = DEFAULT_GRID.near
 
-local function new_board(mines)
+local function index(x, y, grid)
+  return (y - 1) * (grid or DEFAULT_GRID).width + x
+end
+local function xy(i, grid)
+  local width = (grid or DEFAULT_GRID).width
+  return (i - 1) % width + 1, (i - 1) // width + 1
+end
+local function automatic_mines(grid)
+  grid = grid or DEFAULT_GRID
+  return (checked_area(grid.width, grid.height) * 3 + 10) // 20
+end
+
+local function new_board(mines, grid)
+  grid = grid or DEFAULT_GRID
   local clues, picture, count = {}, {}, 0
-  for i = 1, AREA do
+  for i = 1, grid.area do
     if mines[i] then
       count, picture[i] = count + 1, "#"
     else
       local n = 0
-      for _, cell in ipairs(NEAR[i]) do
+      for _, cell in ipairs(grid.near[i]) do
         if mines[cell] then n = n + 1 end
       end
       clues[i], picture[i] = n, "."
     end
   end
-  return {mines = mines, clues = clues, count = count, signature = table.concat(picture)}
+  return {
+    grid = grid, width = grid.width, height = grid.height,
+    mines = mines, clues = clues, count = count,
+    signature = grid.width .. "x" .. grid.height .. ":" .. table.concat(picture),
+  }
 end
 local function parse(rows)
   assert(#rows == HEIGHT, "wrong minefield height")
@@ -62,7 +83,7 @@ local function reveal(board, opened, flags, start)
     local cell = queue[head]
     head, n = head + 1, n + 1
     if opened[cell] == 0 then
-      for _, next_cell in ipairs(NEAR[cell]) do
+      for _, next_cell in ipairs(board.grid.near[cell]) do
         if opened[next_cell] == nil and not flags[next_cell] then
           opened[next_cell] = board.clues[next_cell]
           queue[#queue + 1] = next_cell
@@ -224,7 +245,7 @@ local function solve_step(s, quota)
 end
 
 local function proof_for(board, start)
-  return new_solver(start, board.count, function(cell) return board.clues[cell] end)
+  return new_solver(start, board.count, function(cell) return board.clues[cell] end, board.grid.near)
 end
 local function verify(board, start)
   local proof = proof_for(board, start)
@@ -232,18 +253,18 @@ local function verify(board, start)
   return proof.status == "solved", proof
 end
 
-local function random_board(start)
+local function random_board(start, grid)
   local safe, candidates, mines = {[start] = true}, {}, {}
-  for _, adjacent in ipairs(NEAR[start]) do safe[adjacent] = true end
-  for cell = 1, AREA do
+  for _, adjacent in ipairs(grid.near[start]) do safe[adjacent] = true end
+  for cell = 1, grid.area do
     if not safe[cell] then candidates[#candidates + 1] = cell end
   end
-  for i = 1, RANDOM_MINES do
+  for i = 1, automatic_mines(grid) do
     local j = math.random(i, #candidates)
     candidates[i], candidates[j] = candidates[j], candidates[i]
     mines[candidates[i]] = true
   end
-  return new_board(mines)
+  return new_board(mines, grid)
 end
 
 -- Fallback boards use different 18-mine corner patterns, mirrored away from
@@ -259,23 +280,71 @@ local FALLBACKS = {
   {"####.", "####.", "###.#", "#.##.", "#..##"},
   {"####.#", "#####.", "###..#", "#.##.#"},
 }
-local function fallback_board(start, which)
-  local sx, sy = xy(start)
+-- Size-specific fallback: a monotone corner partition, oriented far from the
+-- starter on at least one axis. Two clear outer strips connect the flood.
+-- Opposite secondary anchors give distinct reserves even on the smallest grid.
+local function corner_reserve(grid, start, which)
+  local sx, sy = xy(start, grid)
+  local transpose = which > 4
+  local variant = (which - 1) % 4
+  local main_size, cross_size = grid.width, grid.height
+  local from_main, from_cross = sx, sy
+  if transpose then
+    main_size, cross_size = grid.height, grid.width
+    from_main, from_cross = sy, sx
+  end
+  local flip_main = from_main * 2 <= main_size
+  local flip_cross = (from_cross * 2 <= cross_size) == (variant % 2 == 0)
+  local major_cap, minor_cap = main_size // 2 - 1, cross_size - 2
+  local left, mines = automatic_mines(grid), {}
+  assert(major_cap * minor_cap >= left)
+  -- Full rows plus a partial one; vary the breadth as well as the anchoring.
+  local breadth = variant < 2 and major_cap or (left + minor_cap - 1) // minor_cap
+  for row = 1, minor_cap do
+    local take = math.min(breadth, left)
+    if take == 0 then break end
+    local v = flip_cross and cross_size + 1 - row or row
+    for col = 1, take do
+      local u = flip_main and main_size + 1 - col or col
+      local x, y = u, v
+      if transpose then x, y = v, u end
+      mines[index(x, y, grid)] = true
+    end
+    left = left - take
+  end
+  assert(left == 0)
+  return new_board(mines, grid)
+end
+
+local function fallback_board(start, which, grid)
+  grid = grid or DEFAULT_GRID
+  if grid.width ~= WIDTH or grid.height ~= HEIGHT then
+    return corner_reserve(grid, start, which)
+  end
+  local sx, sy = xy(start, grid)
   local flip_x, flip_y, mines = (sx * 2 <= WIDTH), (sy * 2 <= HEIGHT), {}
   for row, pattern in ipairs(FALLBACKS[which]) do
     for col = 1, #pattern do
       if pattern:sub(col, col) == "#" then
         local x = flip_x and WIDTH + 1 - col or col
         local y = flip_y and HEIGHT + 1 - row or row
-        mines[index(x, y)] = true
+        mines[index(x, y, grid)] = true
       end
     end
   end
-  return new_board(mines)
+  return new_board(mines, grid)
 end
 
 local function new_generator(start, previous_signature, options)
-  assert(math.type(start) == "integer" and start >= 1 and start <= AREA, "invalid first square")
+  options = options or {}
+  local grid = options.grid
+  if not grid then
+    local width = options.width == nil and WIDTH or options.width
+    local height = options.height == nil and HEIGHT or options.height
+    grid = width == WIDTH and height == HEIGHT and DEFAULT_GRID or make_grid(width, height)
+  end
+  assert(grid.area == checked_area(grid.width, grid.height), "invalid grid geometry")
+  assert(math.type(start) == "integer" and start >= 1 and start <= grid.area, "invalid first square")
   local order = {}
   for i = 1, #FALLBACKS do order[i] = i end
   for i = #order, 2, -1 do
@@ -283,8 +352,8 @@ local function new_generator(start, previous_signature, options)
     order[i], order[j] = order[j], order[i]
   end
   return {
-    start = start, previous = previous_signature, random_tried = 0, random_work = 0, fallback_tried = 0,
-    random_limit = math.max(0, math.min(RANDOM_LIMIT, math.floor(options and options.random_limit or RANDOM_LIMIT))),
+    grid = grid, start = start, previous = previous_signature, random_tried = 0, random_work = 0, fallback_tried = 0,
+    random_limit = math.max(0, math.min(RANDOM_LIMIT, math.floor(options.random_limit or RANDOM_LIMIT))),
     fallback_order = order, status = "checking",
   }
 end
@@ -294,10 +363,10 @@ local function generate_step(gen, quota)
     local board
     if gen.random_tried < gen.random_limit and gen.random_work < RANDOM_WORK_LIMIT then
       gen.random_tried, gen.where = gen.random_tried + 1, "random"
-      board = random_board(gen.start)
+      board = random_board(gen.start, gen.grid)
     elseif gen.fallback_tried < #gen.fallback_order then
       gen.fallback_tried, gen.where = gen.fallback_tried + 1, "fallback"
-      board = fallback_board(gen.start, gen.fallback_order[gen.fallback_tried])
+      board = fallback_board(gen.start, gen.fallback_order[gen.fallback_tried], gen.grid)
     else
       gen.status = "failed"
       return gen.status
@@ -377,8 +446,32 @@ local LEVELS = {
   },
 }
 
+-- The board stays playable until the ripple has crossed its farthest corner.
+local Blast = {duration = 0.88}
+function Blast.new(first, width, height)
+  local x, y = (first - 1) % width + 1, (first - 1) // width + 1
+  return {first = first, width = width, x = x, y = y, elapsed = 0,
+    radius = math.sqrt(math.max(x-1,width-x)^2 + math.max(y-1,height-y)^2)}
+end
+function Blast.advance(data, dt)
+  data.elapsed = math.min(Blast.duration, data.elapsed + math.max(0, math.min(dt, 0.1)))
+  return data.elapsed >= Blast.duration
+end
+function Blast.marker(data, cell)
+  local t = data.elapsed
+  if t >= Blast.duration then return nil end
+  if cell == data.first then return t < 0.22 and "U" or "Y" end
+  local x, y = (cell-1) % data.width + 1, (cell-1) // data.width + 1
+  local fraction = math.sqrt((x-data.x)^2 + (y-data.y)^2) / math.max(1, data.radius)
+  local age = t - fraction * 0.68
+  if age >= 0 and age < 0.19 then
+    return age < 0.075 and "V" or "Y"
+  end
+end
+
 local selected, phase, cursor, board, starter, opened, flags, opened_count, flag_count
 local previous_random, generated, checking, boom, note
+local grid, random_grid, draft, dimension, wave
 local vectors = {
   left = {-1, 0}, right = {1, 0}, up = {0, -1}, down = {0, 1},
 }
@@ -387,24 +480,31 @@ local options = {"Random"}
 for i, level in ipairs(LEVELS) do options[i + 1] = level.title end
 
 local function coordinate(cell)
-  local x, y = xy(cell)
-  return ("ABCDEFGHIJKL"):sub(x, x) .. y
+  local x, y = xy(cell, grid)
+  return ("ABCDEFGHIJKLMNOPQR"):sub(x, x) .. y
 end
 
 local function menu()
-  phase, board, starter, boom = "menu", nil, nil, nil
+  phase, board, starter, boom, wave = "menu", nil, nil, nil, nil
   opened, flags, opened_count, flag_count = {}, {}, 0, 0
-  cursor, generated, checking, note = index(6, 5), nil, nil, nil
+  grid = DEFAULT_GRID
+  cursor, generated, checking, note = index(6, 5, grid), nil, nil, nil
 end
 local function init()
-  selected, previous_random = 1, nil
+  selected, previous_random, random_grid = 1, nil, DEFAULT_GRID
   menu()
 end
 
-local function choose()
+local function choose(configure)
   menu()
   if selected == 1 then
-    phase = "first"
+    if configure then
+      phase, draft, dimension = "random_setup", random_grid, 1
+      grid = draft
+    else
+      phase, grid = "first", random_grid
+    end
+    cursor = index(math.ceil(grid.width/2), math.ceil(grid.height/2), grid)
   else
     local level = LEVELS[selected - 1]
     starter = index(level.start[1], level.start[2])
@@ -415,12 +515,13 @@ end
 local function round_open(cell)
   local count = reveal(board, opened, flags, cell)
   if count == -1 then
-    boom, phase, note = cell, "lost", nil
+    boom, phase, note = cell, "wave", nil
+    wave = Blast.new(cell, grid.width, grid.height)
   elseif count > 0 then
     opened_count = opened_count + count
-    if opened_count == AREA - board.count then
+    if opened_count == grid.area - board.count then
       phase, note, flag_count = "won", nil, board.count
-      for i = 1, AREA do flags[i] = board.mines[i] or nil end
+      for i = 1, grid.area do flags[i] = board.mines[i] or nil end
     end
   end
   return count
@@ -429,12 +530,12 @@ end
 local function rescan_open(cell)
   local clue, n = opened[cell], 0
   if not clue or clue == 0 then return 0, false end
-  for _, neighbour in ipairs(NEAR[cell]) do
+  for _, neighbour in ipairs(grid.near[cell]) do
     if flags[neighbour] then n = n + 1 end
   end
   if n ~= clue then return 0, false end
   local count = 0
-  for _, neighbour in ipairs(NEAR[cell]) do
+  for _, neighbour in ipairs(grid.near[cell]) do
     local opened_here = round_open(neighbour)
     if phase ~= "play" then return count, true end
     count = count + opened_here
@@ -443,12 +544,15 @@ local function rescan_open(cell)
 end
 
 local function ready(candidate)
+  grid = candidate.grid or DEFAULT_GRID
   board, phase, note = candidate, "play", "Safe start: " .. coordinate(starter)
   round_open(starter)
 end
 
 local function tick(dt)
-  if phase == "generate" then
+  if phase == "wave" then
+    if Blast.advance(wave, dt) then phase, wave = "lost", nil end
+  elseif phase == "generate" then
     local state, candidate = generate_step(generated, SLICE)
     if state == "ready" then
       previous_random = candidate.signature
@@ -469,23 +573,40 @@ local function tick(dt)
 end
 
 local function key(input)
+  if phase == "wave" then return end
   local vector = vectors[vim[input] or input]
   local enter = input == "enter" or input == "space"
   if phase == "menu" then
     if vector then
       local inc = (vector[1] + vector[2] > 0) and 1 or -1
       selected = (selected - 1 + inc) % #options + 1
-    elseif enter then choose() end
+    elseif enter then choose(true) end
+    return
+  end
+  if phase == "random_setup" then
+    if input == "b" then menu()
+    elseif enter then random_grid = draft; choose(false)
+    elseif vector then
+      if vector[1] ~= 0 then dimension = vector[1] < 0 and 1 or 2
+      else
+        local w, h = draft.width, draft.height
+        if dimension == 1 then w = math.max(MIN_WIDTH, math.min(MAX_WIDTH, w - vector[2]))
+        else h = math.max(MIN_HEIGHT, math.min(MAX_HEIGHT, h - vector[2])) end
+        if w ~= draft.width or h ~= draft.height then draft = make_grid(w,h) end
+        grid = draft
+        cursor = index(math.ceil(w/2), math.ceil(h/2), grid)
+      end
+    end
     return
   end
   if input == "b" then menu(); return end
   if input == "n" then choose(); return end
   if phase == "generate" or phase == "certify" or phase == "blocked" then return end
   if vector then
-    local x, y = xy(cursor)
+    local x, y = xy(cursor, grid)
     cursor = index(
-      math.max(1, math.min(WIDTH, x + vector[1])),
-      math.max(1, math.min(HEIGHT, y + vector[2]))
+      math.max(1, math.min(grid.width, x + vector[1])),
+      math.max(1, math.min(grid.height, y + vector[2])), grid
     )
     return
   end
@@ -493,7 +614,7 @@ local function key(input)
   if phase == "first" then
     if enter then
       starter, phase = cursor, "generate"
-      generated = new_generator(starter, previous_random)
+      generated = new_generator(starter, previous_random, {grid = grid})
     elseif input == "f" then note = "Open a square to begin." end
   elseif phase == "fixed_start" then
     if enter and cursor == starter then
@@ -545,8 +666,15 @@ for i = 1, #markers do
   cursors[marker] = cursor_code
 end
 
+tiles.U = {glyph = "@@", ink = "amber"}
+tiles.V = {glyph = "**", ink = "red"}
+tiles.Y = {glyph = " .", ink = "muted"}
+
 local function symbol(cell)
-  if phase == "lost" then
+  if phase == "wave" then
+    local overlay = Blast.marker(wave, cell)
+    if overlay then return overlay end
+  elseif phase == "lost" then
     if cell == boom then return "!" end
     if flags[cell] and not board.mines[cell] then return "X" end
     if board.mines[cell] and not flags[cell] then return "M" end
@@ -562,26 +690,43 @@ local function symbol(cell)
 end
 
 local function draw()
-  local rows = {}
-  for y = 1, HEIGHT do
+  local all_rows, rows = {}, {}
+  for y = 1, grid.height do
     local parts = {}
-    for x = 1, WIDTH do
-      local cell = index(x, y)
+    for x = 1, grid.width do
+      local cell = index(x, y, grid)
       local mark = symbol(cell)
-      parts[x] = (phase ~= "menu" and cell == cursor) and cursors[mark] or mark
+      parts[x] = (phase ~= "menu" and phase ~= "random_setup" and phase ~= "wave"
+        and cell == cursor) and cursors[mark] or mark
     end
-    rows[y] = table.concat(parts)
+    all_rows[y] = table.concat(parts)
+  end
+  local cx, cy = xy(phase == "wave" and boom or cursor, grid)
+  local left = math.max(1, math.min(grid.width-WIDTH+1, cx-WIDTH//2))
+  local top = math.max(1, math.min(grid.height-HEIGHT+1, cy-HEIGHT//2))
+  for y = 1, HEIGHT do
+    local line = (all_rows[top+y-1] or ""):sub(left,left+WIDTH-1)
+    rows[y] = line .. (" "):rep(WIDTH-#line)
   end
   local name, coord, status = options[selected], coordinate(cursor), ""
+  local compact_status
   if phase == "menu" then
     local choices = {}
     for i, choice in ipairs(options) do choices[i] = i == selected and ("[" .. choice .. "]") or choice end
     local context = selected == 1 and "New no-guess field" or LEVELS[selected - 1].blurb
     status = "Choose a board: " .. table.concat(choices, " / ")
       .. " | " .. context .. " | Arrows/HJKL / Enter"
+  elseif phase == "random_setup" then
+    local w, h = tostring(grid.width), tostring(grid.height)
+    compact_status = (dimension == 1 and ("W["..w.."]") or ("W"..w))
+      .. " " .. (dimension == 2 and ("H["..h.."]") or ("H"..h)) .. " M" .. automatic_mines(grid)
+    status = "Random setup | Width " .. (dimension == 1 and ("[" .. w .. "]") or w)
+      .. " | Height " .. (dimension == 2 and ("[" .. h .. "]") or h)
+      .. " | Mines " .. automatic_mines(grid) .. " (auto)"
+      .. " | Left/Right or H/L: field | Up/Down or K/J: size | Enter: start | B: cancel"
   elseif phase == "first" then
     status = "First open is safe | Choose any square | Cursor " .. coord
-      .. " | Random: " .. RANDOM_MINES .. " mines" .. (note and " | " .. note or "")
+      .. (note and " | " .. note or "")
   elseif phase == "fixed_start" then
     status = "Start: " .. coordinate(starter) .. " (*) | " .. name .. " | Enter on * starts"
       .. (note and " | " .. note or "") .. " | Cursor " .. coord
@@ -591,16 +736,24 @@ local function draw()
     status = "Checking " .. name .. " from " .. coordinate(starter) .. " | B: back"
   elseif phase == "blocked" then
     status = "No certified board found | N: retry / B: boards"
+  elseif phase == "wave" then
+    status = "Blast wave from " .. coordinate(boom)
   elseif phase == "lost" then
     status = "Mine hit at " .. coordinate(boom) .. " | Game over | N: retry / B: boards"
   elseif phase == "won" then
     status = "You win! All safe squares open | N: new board / B: boards"
   else
     status = (note or name) .. " | Cursor " .. coord .. " | Flags " .. flag_count .. "/" .. board.count
-      .. " | Cleared " .. opened_count .. "/" .. (AREA - board.count)
+      .. " | Cleared " .. opened_count .. "/" .. (grid.area - board.count)
+  end
+  if selected == 1 and phase ~= "menu" and phase ~= "random_setup" then
+    status = status .. " | " .. grid.width .. "x" .. grid.height .. " | " .. automatic_mines(grid) .. " mines (auto)"
+    if phase == "play" then status = status .. " | N: new / B: boards" end
   end
   -- N and B remain available after a round so the cartridge itself isn't finished.
-  return {rows = rows, status = status, finished = false}
+  return {rows = rows, status = status, finished = false,
+    playfield = {width = grid.width, height = grid.height, rows = all_rows,
+      focus_x = cx, focus_y = cy, compact_status = compact_status}}
 end
 
 return {
@@ -611,9 +764,10 @@ return {
   init = init, key = key, tick = tick, draw = draw,
   _core = {
     width = WIDTH, height = HEIGHT, index = index, neighbours = neighbours,
+    make_grid = make_grid, automatic_mines = automatic_mines,
     new_solver = new_solver, solve_step = solve_step, verify = verify,
     parse = parse, new_generator = new_generator, generate_step = generate_step,
     reveal = reveal, levels = LEVELS,
-    fallback_board = fallback_board, fallback_count = #FALLBACKS,
+    fallback_board = fallback_board, fallback_count = #FALLBACKS, blast = Blast,
   },
 }
