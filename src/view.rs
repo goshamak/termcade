@@ -218,12 +218,8 @@ fn game(s: &mut Screen, session: &Session, size: (u16, u16)) {
                 continue;
             }
             if let Some(tile) = info.tiles.get(&c) {
-                s.text(
-                    x + 1 + i * 2,
-                    yy,
-                    std::str::from_utf8(&tile.glyph).unwrap_or("? "),
-                    tile.ink,
-                );
+                let glyph = tile.face.map_or(tile.glyph.map(char::from), |ch| [ch, ' ']);
+                s.tile(x + 1 + i * 2, yy, glyph, tile.ink, tile.background);
             } else {
                 s.text(x + 1 + i * 2, yy, &char::from(c).to_string(), Paper);
             }

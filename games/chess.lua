@@ -520,18 +520,34 @@ do
   end
 
   local tiles = {
-    ["."]={glyph="..",ink="muted"}, [">"]={glyph="> ",ink="amber"},
-    ["="]={glyph="> ",ink="pink"}, ["*"]={glyph="* ",ink="pink"},
-    ["+"]={glyph="+ ",ink="green"}, ["~"]={glyph="~ ",ink="cyan"},
-    ["!"]={glyph="! ",ink="red"},
+    ["."]={glyph="..",face=" ",ink="muted",background="dark"},
+    ["_"]={glyph=" .",face=" ",ink="muted",background="light"},
+    [">"]={glyph="> ",ink="paper",background="cursor"},
+    ["="]={glyph="> ",ink="paper",background="selected"},
+    ["*"]={glyph="* ",ink="paper",background="selected"},
+    ["+"]={glyph="+ ",ink="green",background="target"},
+    ["~"]={glyph="~ ",ink="cyan",background="last"},
+    ["!"]={glyph="! ",ink="paper",background="check"},
   }
   for i = 1, 8 do
     tiles[file_tiles:sub(i,i)] = {glyph=files:sub(i,i).." ",ink="muted"}
     tiles[tostring(i)] = {glyph=tostring(i).." ",ink="muted"}
   end
-  for p in pairs(pieces) do
-    tiles[p] = {glyph=p.." ",ink="paper"}
-    tiles[p:lower()] = {glyph=p:lower().." ",ink="blue"}
+  local glyphs = {
+    {"K","♔","♚"}, {"Q","♕","♛"}, {"R","♖","♜"},
+    {"B","♗","♝"}, {"N","♘","♞"}, {"P","♙","♟"},
+  }
+  local dark_keys = {}
+  for i, piece in ipairs(glyphs) do
+    local letter = piece[1]
+    local dark = ("UVWXYZ"):sub(i,i)
+    for side = 2, 3 do
+      if side == 3 then letter, dark = letter:lower(), dark:lower() end
+      local ink = side == 2 and "paper" or "cyan"
+      tiles[letter] = {glyph=letter.." ",face=piece[side],ink=ink,background="light"}
+      tiles[dark] = {glyph=letter.." ",face=piece[side],ink=ink,background="dark"}
+      dark_keys[letter] = dark
+    end
   end
 
   local function choice_line(choices, index)
@@ -558,13 +574,16 @@ do
       for col = 0, 7 do
         local f = reversed and 7-col or col
         local s = r*16+f
-        local mark = " "
+        local dark = (r+f)%2 == 0
+        local empty = dark and "." or "_"
+        local mark = empty
         if your_turn and s == cursor then mark = s == selected and "=" or ">"
         elseif s == king then mark = "!"
         elseif selected == s then mark = "*"
         elseif targets[s] then mark = "+"
         elseif last and (s == last.from or s == last.to) then mark = "~" end
-        line[#line+1] = mark .. (pos.board[s] or (((r+f)%2)==0 and " " or "."))
+        local piece = pos.board[s]
+        line[#line+1] = mark .. (piece and (dark and dark_keys[piece] or piece) or empty)
       end
       line[#line+1] = " "
       rows[row+2] = table.concat(line)

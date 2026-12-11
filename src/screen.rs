@@ -1,11 +1,11 @@
 use crossterm::{
     cursor::MoveTo,
     queue,
-    style::{Color, Print, ResetColor, SetForegroundColor},
+    style::{Color, Print, ResetColor, SetBackgroundColor, SetForegroundColor},
     terminal::{Clear, ClearType},
 };
 use std::io::{self, Write};
-use termcade::engine::Ink;
+use termcade::engine::{Ink, TileBackground};
 use unicode_width::UnicodeWidthChar;
 
 /// Untrusted text must never contribute terminal controls or unstable cell widths.
@@ -34,10 +34,26 @@ fn color(ink: Ink) -> Color {
         Ink::Pink => 212,
     })
 }
+fn background(value: Option<TileBackground>) -> Color {
+    use TileBackground::*;
+    match value {
+        None => Color::Reset,
+        Some(value) => Color::AnsiValue(match value {
+            Light => 239,
+            Dark => 235,
+            Cursor => 24,
+            Selected => 54,
+            Target => 22,
+            Last => 23,
+            Check => 88,
+        }),
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Pixel {
     ch: char,
     ink: Ink,
+    background: Option<TileBackground>,
 }
 #[derive(Clone)]
 pub struct Screen {
@@ -57,7 +73,8 @@ impl Screen {
                 vec![
                     Pixel {
                         ch: ' ',
-                        ink: Ink::Paper
+                        ink: Ink::Paper,
+                        background: None,
                     };
                     w
                 ];
@@ -79,6 +96,25 @@ impl Screen {
                 ch
             };
             p.ink = ink;
+            p.background = None;
+        }
+    }
+    pub fn tile(
+        &mut self,
+        x: usize,
+        y: usize,
+        glyph: [char; 2],
+        ink: Ink,
+        background: Option<TileBackground>,
+    ) {
+        if let Some(row) = self.rows.get_mut(y) {
+            for (p, ch) in row.iter_mut().skip(x).zip(glyph) {
+                *p = Pixel {
+                    ch: if ch.width() == Some(1) { ch } else { ' ' },
+                    ink,
+                    background,
+                };
+            }
         }
     }
     pub fn rule(&mut self, x: usize, y: usize, width: usize, ink: Ink) {
@@ -143,7 +179,10 @@ impl Screen {
             if old.is_some_and(|s| s.rows[y] == *row) {
                 continue;
             }
-            let end = row.iter().rposition(|p| p.ch != ' ').map_or(0, |i| i + 1);
+            let end = row
+                .iter()
+                .rposition(|p| p.ch != ' ' || p.background.is_some())
+                .map_or(0, |i| i + 1);
             queue!(
                 out,
                 MoveTo(0, y as u16),
@@ -153,14 +192,21 @@ impl Screen {
             let mut i = 0;
             while i < end {
                 let ink = row[i].ink;
+                let bg = row[i].background;
                 let mut run = String::new();
-                while i < end && row[i].ink == ink {
+                while i < end && row[i].ink == ink && row[i].background == bg {
                     run.push(row[i].ch);
                     i += 1;
                 }
-                queue!(out, SetForegroundColor(color(ink)), Print(run))?;
+                queue!(
+                    out,
+                    SetForegroundColor(color(ink)),
+                    SetBackgroundColor(background(bg)),
+                    Print(run)
+                )?;
             }
         }
+        queue!(out, ResetColor)?;
         out.flush()
     }
 }

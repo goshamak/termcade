@@ -39,10 +39,38 @@ impl Ink {
         })
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TileBackground {
+    Light,
+    Dark,
+    Cursor,
+    Selected,
+    Target,
+    Last,
+    Check,
+}
+
+impl TileBackground {
+    fn parse(name: &str) -> Result<Self> {
+        Ok(match name {
+            "light" => Self::Light,
+            "dark" => Self::Dark,
+            "cursor" => Self::Cursor,
+            "selected" => Self::Selected,
+            "target" => Self::Target,
+            "last" => Self::Last,
+            "check" => Self::Check,
+            _ => return Err(Error::runtime(format!("unknown tile background: {name}"))),
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tile {
     pub glyph: [u8; 2],
     pub ink: Ink,
+    pub face: Option<char>,
+    pub background: Option<TileBackground>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Info {
@@ -122,7 +150,38 @@ impl Info {
                     return Err(Error::runtime("invalid tile glyph"));
                 }
                 let ink = Ink::parse(&plain(&tile, "ink", 8, true)?)?;
-                tiles.insert(bytes[0], Tile { glyph, ink });
+                let face = tile
+                    .raw_get::<Option<mlua::String>>("face")?
+                    .map(|value| {
+                        let value = value.to_str()?;
+                        let mut chars = value.chars();
+                        match (chars.next(), chars.next()) {
+                            (Some(ch), None)
+                                if ch == ' '
+                                    || ch.is_ascii_graphic()
+                                    || matches!(ch, '♔'..='♟') =>
+                            {
+                                Ok(ch)
+                            }
+                            _ => Err(Error::runtime(
+                                "tile face must be one printable ASCII character or chess symbol",
+                            )),
+                        }
+                    })
+                    .transpose()?;
+                let background = tile
+                    .raw_get::<Option<mlua::String>>("background")?
+                    .map(|value| TileBackground::parse(&value.to_str()?))
+                    .transpose()?;
+                tiles.insert(
+                    bytes[0],
+                    Tile {
+                        glyph,
+                        ink,
+                        face,
+                        background,
+                    },
+                );
             }
         }
         Ok(Self {

@@ -75,6 +75,11 @@ def game(binary, cwd):
         term.send([ENTER])
         status(term, r"White to move.*You:\s*White")
         orientation(term, "abcdefgh")
+        rendered = screen(term.data)
+        assert set("♔♕♖♗♘♙♚♛♜♝♞♟") <= set(rendered), rendered
+        assert b"38;5;81m" in term.data, "missing contrasting dark-piece ink"
+        assert b"48;5;239m" in term.data and b"48;5;235m" in term.data, "missing checkerboard colors"
+        assert b"48;5;24m" in term.data, "missing cursor highlight"
         term.send([ENTER, UP, UP, ENTER])
         status(term, r"White to move.*You played e2-e4.*Computer played [a-h][1-8]-[a-h][1-8]")
         term.send([b"r"])
@@ -126,6 +131,7 @@ def hot_drop(binary, cwd):
 
 
 def main():
+    os.environ.pop("NO_COLOR", None)  # Exercise the color mode even on CI.
     binary = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "target/debug/termcade").resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="termcade-chess-smoke-") as tmp:
         cwd = Path(tmp)
