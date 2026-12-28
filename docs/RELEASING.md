@@ -46,23 +46,23 @@ remote и не делайте force push. После обычного push от�
 
 ## Создать выпуск
 
-Версия в `Cargo.toml` и тег должны совпадать: например, `0.1.0` → `v0.1.0`.
+Версия в `Cargo.toml` и тег должны совпадать: например, `0.1.1` → `v0.1.1`.
 Если меняете версию, обновите и `Cargo.lock`, проверьте и закоммитьте изменения.
 Пушьте новый тег только для проверенного коммита, который уже есть на GitHub.
 Если выпуск для старого тега не удался, повторный запуск использует старую
 версию workflow. Не перемещайте опубликованный тег: увеличьте версию
 в Cargo.toml и Cargo.lock и создайте новый тег после прохождения CI.
-Например, для нового выпуска версии 0.1.1:
+Например, для будущего выпуска версии 0.1.2:
 
 ```sh
 git status --short
-git tag -a v0.1.1 -m 'Termcade 0.1.1'
-git push origin v0.1.1
+git tag -a v0.1.2 -m 'Termcade 0.1.2'
+git push origin v0.1.2
 ```
 
 Альтернатива без дополнительных веток: в GitHub откройте
 **Actions → Release → Run workflow**, выберите main и укажите новую
-версию тега, совпадающую с Cargo.toml (например, `v0.1.1`).
+версию тега, совпадающую с Cargo.toml (например, будущая `v0.1.2`).
 Также можно явно запросить релиз коммитом в main: создайте или измените
 файл `.github/release-request`, записав в него только новый тег (одна строка).
 Обычные коммиты в main, не изменяющие этот файл, релиз не запускают.
@@ -84,6 +84,6 @@ Workflow Release собирает Linux x64, macOS Apple Silicon (ARM64, вкл�
 
 ```sh
 cargo build --release --locked
-python3 scripts/package.py --tag v0.1.0 --platform linux-x64 --binary target/release/termcade --output-dir dist
+python3 scripts/package.py --tag v0.1.1 --platform linux-x64 --binary target/release/termcade --output-dir dist
 python3 scripts/package.py --checksums --output-dir dist
 ```
