@@ -1,0 +1,112 @@
+name: Release
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require a plain version tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [[ ! "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "Expected vMAJOR.MINOR.PATCH."
+            exit 1
+          fi
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Require Cargo.toml version to match the tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PYTHON'
+          import os
+          import tomllib
+          with open("Cargo.toml", "rb") as manifest:
+              expected = "v" + tomllib.load(manifest)["package"]["version"]
+          if os.environ["TAG"] != expected:
+              raise SystemExit(f"Release tag must match Cargo.toml: expected {expected}")
+          PYTHON
+
+  quality:
+    needs: validate
+    uses: ./.github/workflows/ci.yml
+
+  bundle:
+    needs: quality
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux-x64
+            executable: termcade
+          - runner: windows-2025
+            platform: windows-x64
+            executable: termcade.exe
+          - runner: macos-15
+            platform: macos-arm64
+            executable: termcade
+          - runner: macos-15-intel
+            platform: macos-x64
+            executable: termcade
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo +stable test --locked
+      - run: cargo +stable build --locked --release
+      - name: Smoke-test and package the native binary
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+          PLATFORM: ${{ matrix.platform }}
+          EXECUTABLE: ${{ matrix.executable }}
+        run: python scripts/package.py --tag "$TAG" --platform "$PLATFORM" --binary "target/release/$EXECUTABLE" --output-dir dist
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-${{ matrix.platform }}
+          path: dist/Termcade-*
+          if-no-files-found: error
+
+  publish:
+    needs: bundle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+      - name: Create the GitHub release for the existing tag
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd dist
+          assets=(
+            "Termcade-$TAG-linux-x64.tar.gz"
+            "Termcade-$TAG-windows-x64.zip"
+            "Termcade-$TAG-macos-arm64.tar.gz"
+            "Termcade-$TAG-macos-x64.tar.gz"
+          )
+          sha256sum -- "${assets[@]}" > SHA256SUMS
+          gh release create "$TAG" "${assets[@]}" SHA256SUMS --verify-tag --generate-notes
