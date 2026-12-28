@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""Unix PTY regression for the Tic-Tac-Toe cartridge and portable loading."""
+import argparse
+import os
+from pathlib import Path
+import re
+import shutil
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+from chess_pty import board_roi, visible_status
+from pty_smoke import DOWN, ENTER, ESC, F5, RIGHT, ROOT, UP, Terminal, screen, select_game
+from web_pty import absent_after_exit, terminal, web_from_term
+
+ID, TITLE = "tic-tac-toe", "Tic-Tac-Toe"
+LEFT = b"\x1b[D"
+LINES = ((0,1,2),(3,4,5),(6,7,8),(0,3,6),(1,4,7),(2,5,8),(0,4,8),(2,4,6))
+
+
+def outcome(cells):
+    for a,b,c in LINES:
+        if cells[a] != "." and cells[a] == cells[b] == cells[c]:
+            return cells[a]
+    return "draw" if "." not in cells else None
+
+
+def aim(term, at, arrows=False):
+    x,y = at % 3, at // 3
+    keys = [LEFT]*3+[UP]*3+[RIGHT]*x+[DOWN]*y if arrows else [b"h"]*3+[b"k"]*3+[b"l"]*x+[b"j"]*y
+    term.send([b"".join(keys)])
+
+
+def hot_drop(binary, cwd):
+    games = cwd / "portable" / "games"
+    games.mkdir(parents=True)
+    launch = games.parent / binary.name
+    shutil.copy2(binary, launch)
+    copies = [p for p in (ROOT / "games").glob("*.lua") if p.stem != ID]
+    for path in copies:
+        shutil.copy2(path, games / path.name)
+    with Terminal(launch, cwd) as term:
+        term.expect("CARTRIDGE LIBRARY")
+        assert TITLE not in screen(term.data)
+        shutil.copy2(ROOT / "games" / (ID + ".lua"), games / (ID + ".lua"))
+        term.expect(rf"Rescanned:\s*{len(copies)+1} ready", term.send([F5]))
+        select_game(term,TITLE)
+        term.expect(MENU, term.send([ENTER]))
+        term.exit(b"\x03")
+    print("PASS: existing portable binary opens added cartridge via F5, without rebuild")
+
+MENU = r"Mode:.*\[CPU\]"
+TWO = r"Mode:.*\[Two players\]"
+
+
+def board(text):
+    top, bottom, left, right = board_roi(text)
+    assert (right-left-1, bottom-top-1) == (22,7)
+    lines = text.splitlines()
+    return tuple(
+        lines[top+2+2*y][left+3+8*x]
+        for y in range(3) for x in range(3)
+    )
+
+
+def round_of(term, sequence, result):
+    term.expect(TWO, term.send([RIGHT]))
+    term.expect("X to move", term.send([ENTER]))
+    played = ["."]*9
+    for i, at in enumerate(sequence):
+        aim(term, at, arrows=i%2==0)
+        played[at] = "XO"[i%2]
+        term.send([ENTER if i%2==0 else b" "])
+        actual = board(screen(term.data))
+        assert actual == tuple(played), (i, actual, played)
+        if i == 0:
+            term.expect("occupied", term.send([ENTER]))
+            assert board(screen(term.data)) == tuple(played)
+    assert outcome(played) == result
+    term.expect("Draw!" if result=="draw" else f"{result} wins!")
+    if result != "draw":
+        term.expect(r"\*\*[XO] \*\*")
+        term.settle(0.64)
+        assert board(screen(term.data)) == tuple(played)
+        assert screen(term.data).count("**") >= 6, "winning squares remain visible"
+    term.expect(MENU, term.send([b"r"]))
+
+
+def local(binary,cwd):
+    with Terminal(binary,cwd,"--game",ID) as term:
+        term.expect(MENU)
+        round_of(term,[0,3,1,4,2],"X")
+        round_of(term,[0,3,1,4,8,5],"O")
+        round_of(term,[0,1,2,4,3,5,7,6,8],"draw")
+        term.expect("X to move",term.send([ENTER]))
+        term.send([ENTER])
+        term.expect("CPU .*thinking|X to move")
+        term.settle(1.0)
+        term.expect("X to move")
+        before=board(screen(term.data))
+        assert before[4]=="X" and before.count("O")==1
+        term.expect(r"┌─{22}┐",term.resize(11,25))
+        assert board(screen(term.data))==before
+        term.expect("Resize|Enlarge",term.resize(10,25))
+        term.expect(r"┌─{22}┐",term.resize(32,80))
+        assert board(screen(term.data))==before
+        term.expect("Help / Tic-Tac-Toe",term.send([b"?"]))
+        term.send([ENTER,LEFT])
+        term.expect("X to move",term.send([ESC]))
+        assert board(screen(term.data))==before
+        term.exit(b"\x03")
+    old=os.environ.get("NO_COLOR")
+    os.environ["NO_COLOR"]="1"
+    try:
+        with Terminal(binary,cwd,"--game",ID) as term:
+            term.expect(MENU)
+            assert board(screen(term.data))==tuple("."*9)
+            assert not re.search(rb"\x1b\[[34]8;5;",term.data)
+            term.exit(b"\x03")
+    finally:
+        if old is None:
+            os.environ.pop("NO_COLOR",None)
+        else:
+            os.environ["NO_COLOR"]=old
+    print("PASS: X/O win, draw, occupied, CPU reply, resize, NO_COLOR, Help/R")
+
+
+def browser_test(binary,cwd):
+    with terminal(binary,cwd,"--web") as term:
+        browser=web_from_term(term)
+        select_game(term,TITLE)
+        with browser.frames() as frames:
+            browser.key("enter")
+            frames.expect(MENU)
+            browser.key("right")
+            frames.expect(TWO)
+            term.expect("X to move",term.send([ENTER]))
+            frames.expect("X to move")
+            browser.key("enter")
+            after=board(frames.expect("O to move"))
+            term.expect("O to move")
+            assert after==board(screen(term.data)) and after[4]=="X"
+            term.send([UP,ENTER])
+            after=board(frames.expect("X to move"))
+            assert after[1]=="O" and after==board(screen(term.data))
+            browser.key("esc")
+            frames.expect("CARTRIDGE LIBRARY")
+            term.exit(b"q")
+        absent_after_exit(browser.port)
+    print("PASS: browser and TTY place marks on the same board")
+
+
+if __name__=="__main__":
+    cli=argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("binary",type=Path,nargs="?",default=ROOT/"target/release/termcade")
+    cli.add_argument("--browser",action="store_true")
+    args=cli.parse_args()
+    binary=args.binary.resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix="termcade-tic-pty-") as work:
+        cwd=Path(work)
+        local(binary,cwd)
+        hot_drop(binary,cwd)
+        if args.browser:
+            browser_test(binary,cwd)
