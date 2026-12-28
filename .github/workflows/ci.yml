@@ -54,13 +54,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: windows-2025
-            executable: termcade.exe
-          - runner: macos-15
-            executable: termcade
-          - runner: macos-15-intel
-            executable: termcade
+        runner: [macos-15, macos-15-intel]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
@@ -72,5 +66,5 @@ jobs:
       - run: cargo +stable build --locked --release
       - name: Native executable smoke test
         env:
-          TERMCADE_BIN: target/release/${{ matrix.executable }}
+          TERMCADE_BIN: target/release/termcade
         run: python -c "import os, subprocess; result = subprocess.run([os.environ['TERMCADE_BIN'], '--list'], check=True, capture_output=True, text=True); assert not result.stderr and 'tic-tac-toe' in result.stdout, result; print(result.stdout)"

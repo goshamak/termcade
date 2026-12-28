@@ -11,11 +11,10 @@ import subprocess
 import tarfile
 import tempfile
 import tomllib
-import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 TAG = re.compile(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
-PLATFORMS = ("linux-x64", "windows-x64", "macos-arm64", "macos-x64")
+PLATFORMS = ("linux-x64", "macos-arm64", "macos-x64")
 REQUIRED_GAMES = {
     "2048", "chess", "match-three", "minesweeper", "prism-break", "stackfall", "tic-tac-toe",
 }
@@ -34,10 +33,8 @@ def bundle(args):
         expected = "v" + tomllib.load(manifest)["package"]["version"]
     if args.tag != expected:
         raise ValueError(f"Tag must match Cargo.toml: expected {expected}")
-    windows = args.platform == "windows-x64"
-    executable = "termcade.exe" if windows else "termcade"
     name = f"Termcade-{args.tag}-{args.platform}"
-    destination = args.output_dir / (name + (".zip" if windows else ".tar.gz"))
+    destination = args.output_dir / (name + ".tar.gz")
     games = sorted(path for path in (ROOT / "games").glob("*.lua"))
     missing = REQUIRED_GAMES - {path.stem for path in games}
     if missing:
@@ -47,17 +44,16 @@ def bundle(args):
         stage = work / name
         stage.mkdir()
         (stage / "games").mkdir()
-        binary = stage / executable
+        binary = stage / "termcade"
         shutil.copyfile(checked_file(args.binary), binary)
         binary.chmod(0o755)
         for source in games:
             shutil.copyfile(checked_file(source), stage / "games" / source.name)
         shutil.copyfile(checked_file(ROOT / "LICENSE"), stage / "LICENSE")
-        start = ".\\termcade.exe" if windows else "./termcade"
         (stage / "START-HERE.txt").write_text(
             "Termcade\n\n"
             "Extract the entire archive and keep games next to the executable.\n"
-            f"Open a terminal in the extracted folder and run: {start}\n"
+            "Open a terminal in the extracted folder and run: ./termcade\n"
             "In the library, use arrow keys and Enter to start a game.\n"
             "Press ? for help and Ctrl+C to quit.\n",
             encoding="utf-8",
@@ -80,14 +76,8 @@ def bundle(args):
         args.output_dir.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=args.output_dir) as temporary:
             archive = Path(temporary) / destination.name
-            if windows:
-                with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as output:
-                    for member in sorted(stage.rglob("*")):
-                        if member.is_file():
-                            output.write(member, member.relative_to(work).as_posix())
-            else:
-                with tarfile.open(archive, "w:gz") as output:
-                    output.add(stage, arcname=name)
+            with tarfile.open(archive, "w:gz") as output:
+                output.add(stage, arcname=name)
             archive.replace(destination)
     return destination
 
@@ -95,7 +85,7 @@ def bundle(args):
 def checksums(directory):
     pattern = re.compile(
         r"Termcade-v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
-        r"-(?:(?:linux-x64|macos-arm64|macos-x64)\.tar\.gz|windows-x64\.zip)",
+        r"-(?:" + "|".join(map(re.escape, PLATFORMS)) + r")\.tar\.gz",
     )
     archives = sorted(path for path in directory.iterdir() if pattern.fullmatch(path.name))
     if not archives:
