@@ -49,7 +49,10 @@ def hot_drop(binary, cwd):
         term.exit(b"\x03")
     print("PASS: existing portable binary opens added cartridge via F5, without rebuild")
 
-MENU = r"Mode:.*\[CPU\]"
+MENU = r"Rule:.*\[Loop\]"
+CLASSIC = r"Rule:.*\[Classic\]"
+CPU = r"Mode:.*\[CPU Normal\]"
+EASY = r"Mode:.*\[CPU Easy\]"
 TWO = r"Mode:.*\[Two players\]"
 
 
@@ -64,7 +67,9 @@ def board(text):
 
 
 def round_of(term, sequence, result):
-    term.expect(TWO, term.send([RIGHT]))
+    term.expect(CLASSIC, term.send([RIGHT]))
+    term.expect(CPU, term.send([ENTER]))
+    term.expect(TWO, term.send([RIGHT, RIGHT]))
     term.expect("X to move", term.send([ENTER]))
     played = ["."]*9
     for i, at in enumerate(sequence):
@@ -86,12 +91,94 @@ def round_of(term, sequence, result):
     term.expect(MENU, term.send([b"r"]))
 
 
+def loop_round(term):
+    term.expect(CPU, term.send([ENTER]))
+    term.expect(TWO, term.send([RIGHT, RIGHT]))
+    term.expect("X to move", term.send([ENTER]))
+    history = {"X": [], "O": []}
+    played = ["."]*9
+    for i, at in enumerate([0,3,1,5,4,7,2,6,0,3,8,1,4]):
+        mark = "XO"[i%2]
+        queue = history[mark]
+        if i==6:
+            # Even the expiring oldest mark is still occupied before a move.
+            aim(term, queue[0])
+            before=board(screen(term.data))
+            term.expect("occupied",term.send([ENTER]))
+            assert board(screen(term.data))==before
+        aim(term,at,arrows=i%2==0)
+        if len(queue)==3:
+            played[queue.pop(0)]="."
+        assert played[at]=="."
+        played[at]=mark
+        queue.append(at)
+        term.send([ENTER])
+        actual=board(screen(term.data))
+        assert tuple(v.upper() for v in actual)==tuple(played),(i,actual,played)
+        won=outcome(played)
+        if i<12:
+            assert won is None
+            expected=played.copy()
+            for who, q in history.items():
+                if len(q)==3: expected[q[0]]=who.lower()
+            assert actual==tuple(expected),(i,actual,expected)
+            term.expect(f"{'XO'[(i+1)%2]} to move")
+        else:
+            assert won=="X"
+            term.expect("X wins!")
+    term.expect(MENU,term.send([b"r"]))
+
+
+def normal_winning_round(term):
+    # The formerly unbeatable CPU must permit a real win in the default mode.
+    term.expect(CPU,term.send([ENTER]))
+    term.expect("X to move",term.send([ENTER]))
+    history={"X":[],"O":[]}
+    played=["."]*9
+
+    def mark(who, at):
+        if len(history[who])==3:
+            played[history[who].pop(0)]="."
+        assert played[at]=="."
+        played[at]=who
+        history[who].append(at)
+
+    for human, cpu in ((0,4),(8,2),(6,7),(1,3),(0,4),(2,None)):
+        aim(term,human)
+        term.send([ENTER])
+        mark("X",human)
+        if cpu is None:
+            term.expect("X wins!")
+            term.settle(.65)
+        else:
+            term.settle(.28)
+            term.expect("X to move")
+            mark("O",cpu)
+        assert tuple(v.upper() for v in board(screen(term.data)))==tuple(played)
+    assert screen(term.data).count("**")>=6
+    term.expect(MENU,term.send([b"r"]))
+
+
 def local(binary,cwd):
     with Terminal(binary,cwd,"--game",ID) as term:
         term.expect(MENU)
+        term.expect(MENU,term.resize(11,25))
+        term.expect(CPU,term.send([ENTER]))
+        term.expect(EASY,term.send([RIGHT]))
+        term.expect(TWO,term.send([RIGHT]))
+        term.expect(MENU,term.send([b"b"]))
+        term.expect(MENU,term.send([b"r"]))
+        term.expect(MENU,term.resize(32,80))
+        loop_round(term)
+        normal_winning_round(term)
         round_of(term,[0,3,1,4,2],"X")
         round_of(term,[0,3,1,4,8,5],"O")
         round_of(term,[0,1,2,4,3,5,7,6,8],"draw")
+        term.expect(CPU,term.send([ENTER]))
+        term.expect(EASY,term.send([RIGHT]))
+        term.expect(MENU,term.send([b"b"]))
+        term.expect(EASY,term.send([ENTER]))
+        term.expect(CPU,term.send([LEFT]))
         term.expect("X to move",term.send([ENTER]))
         term.send([ENTER])
         term.expect("CPU .*thinking|X to move")
@@ -108,6 +195,13 @@ def local(binary,cwd):
         term.send([ENTER,LEFT])
         term.expect("X to move",term.send([ESC]))
         assert board(screen(term.data))==before
+        term.expect(MENU,term.send([b"r"]))
+        term.expect(CPU,term.send([ENTER]))
+        term.expect(EASY,term.send([RIGHT]))
+        term.expect("X to move",term.send([ENTER]))
+        term.expect("X to move",term.send([ENTER]))
+        term.settle(.3)
+        assert tuple(v.upper() for v in board(screen(term.data))).count("O")==1
         term.exit(b"\x03")
     old=os.environ.get("NO_COLOR")
     os.environ["NO_COLOR"]="1"
@@ -115,6 +209,13 @@ def local(binary,cwd):
         with Terminal(binary,cwd,"--game",ID) as term:
             term.expect(MENU)
             assert board(screen(term.data))==tuple("."*9)
+            term.expect(CPU,term.send([ENTER]))
+            term.expect(TWO,term.send([RIGHT,RIGHT]))
+            term.expect("X to move",term.send([ENTER]))
+            for at in (0,3,1,5,4,7):
+                aim(term,at)
+                term.send([ENTER])
+            assert board(screen(term.data))==tuple("xX.oXO.O."),board(screen(term.data))
             assert not re.search(rb"\x1b\[[34]8;5;",term.data)
             term.exit(b"\x03")
     finally:
@@ -122,7 +223,7 @@ def local(binary,cwd):
             os.environ.pop("NO_COLOR",None)
         else:
             os.environ["NO_COLOR"]=old
-    print("PASS: X/O win, draw, occupied, CPU reply, resize, NO_COLOR, Help/R")
+    print("PASS: Loop FIFO and player beats default Normal CPU; Classic X/O win/draw, Easy, resize, NO_COLOR, Help/R")
 
 
 def browser_test(binary,cwd):
@@ -132,6 +233,9 @@ def browser_test(binary,cwd):
         with browser.frames() as frames:
             browser.key("enter")
             frames.expect(MENU)
+            browser.key("enter")
+            frames.expect(CPU)
+            browser.key("right")
             browser.key("right")
             frames.expect(TWO)
             term.expect("X to move",term.send([ENTER]))
@@ -143,6 +247,13 @@ def browser_test(binary,cwd):
             term.send([UP,ENTER])
             after=board(frames.expect("X to move"))
             assert after[1]=="O" and after==board(screen(term.data))
+            # Continue from center X / B1 O to a fourth X on a new square.
+            for i, at in enumerate((0,3,7,5,2)):
+                aim(term, at)
+                browser.key("enter")
+                frames.expect("O to move" if i%2==0 else "X to move")
+            end=board(screen(term.data))
+            assert end[4]=="." and end[0].lower()=="x" and end[2]=="X",end
             browser.key("esc")
             frames.expect("CARTRIDGE LIBRARY")
             term.exit(b"q")
