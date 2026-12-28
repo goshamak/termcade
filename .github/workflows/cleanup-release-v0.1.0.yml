@@ -1,0 +1,66 @@
+name: Retire temporary v0.1.0 branch
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/cleanup-release-v0.1.0.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  cleanup:
+    if: github.repository == 'goshamak/termcade' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          # The job token is required for the single guarded remote deletion.
+          persist-credentials: true
+      - name: Verify the release and delete only its unchanged temporary branch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          expected=29cb5b46df29256cb2235892ce78f5cba9bd4309
+          branch_ref=refs/heads/release/v0.1.0
+          tag_ref=refs/tags/v0.1.0
+          [[ "$GH_REPO" == goshamak/termcade ]] || exit 1
+          [[ "$GITHUB_REF" == refs/heads/main ]] || exit 1
+          actual_tag=$(git ls-remote --refs --tags origin "$tag_ref")
+          [[ "$actual_tag" == "$expected"$'\t'"$tag_ref" ]] || {
+            echo "Refusing cleanup: release tag is missing or changed."; exit 1;
+          }
+          git fetch --no-tags origin refs/heads/main
+          git merge-base --is-ancestor "$expected" FETCH_HEAD || {
+            echo "Refusing cleanup: main does not contain the release commit."; exit 1;
+          }
+          gh api "repos/$GH_REPO/releases/tags/v0.1.0" | jq -e '
+            .tag_name == "v0.1.0" and .draft == false and .prerelease == false and
+            .published_at != null and
+            ([.assets[] | select(.state == "uploaded" and .size > 0) | .name] |
+              contains(["Termcade-v0.1.0-linux-x64.tar.gz",
+                        "Termcade-v0.1.0-macos-arm64.tar.gz",
+                        "Termcade-v0.1.0-macos-x64.tar.gz",
+                        "SHA256SUMS"]))
+          ' >/dev/null
+          actual_branch=$(git ls-remote --refs --heads origin "$branch_ref")
+          if [[ -z "$actual_branch" ]]; then
+            echo "Temporary release branch is already absent."
+            exit 0
+          fi
+          [[ "$actual_branch" == "$expected"$'\t'"$branch_ref" ]] || {
+            echo "Refusing cleanup: release branch has changed."; exit 1;
+          }
+          # The lease is a compare-and-delete: a concurrent branch update
+          # makes the deletion fail, and no other ref is included in the push.
+          git push --no-follow-tags --force-with-lease="$branch_ref:$expected" origin ":$branch_ref"
+          remaining_branch=$(git ls-remote --refs --heads origin "$branch_ref")
+          final_tag=$(git ls-remote --refs --tags origin "$tag_ref")
+          [[ -z "$remaining_branch" && "$final_tag" == "$actual_tag" ]]
+          echo "Temporary branch deleted; v0.1.0 tag preserved."
